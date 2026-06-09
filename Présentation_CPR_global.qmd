@@ -1,0 +1,2386 @@
+---
+title: "Gestion d'une Ressource Commune"
+subtitle: "Impact des Seuils et de l'Interaction Sociale"
+author: "Dimitri, Marc, Katrin & Marion"
+format:
+  revealjs:
+    theme: league
+    footer: "Expérience Économie Comportementale"
+    transition: fade
+    slide-number: c/t
+    embed-resources: true
+    include-in-header:
+      text: |
+        <style>
+          .reveal .subtitle {
+            color: #268bd2 !important; 
+          }
+          .reveal h2, .reveal h3 {
+            color: #586e75 !important; 
+          }
+          .custom-logo {
+            position: fixed;
+            top: 20px;
+            right: 20px;
+            width: 120px;
+            z-index: 9999;
+          }
+        </style>
+---
+
+```{r}
+library(lme4)
+library(lmerTest)
+library(Hmisc)
+library(readr)
+library(tidyverse)
+library(dplyr)
+library(broom)
+library(ggplot2)
+library(ggExtra)
+library(maps)
+library(RColorBrewer)
+library(stargazer)
+library(patchwork)
+library(stargazer)
+library(ggstatsplot)
+library(knitr)
+library(kableExtra)
+library(here)
+library(yaml)
+```
+
+```{r}
+# Chargement des bases de données
+path_control <- here("Base de données csv", "data_control_seuil.csv")
+
+df_control <- read.csv2(path_control, sep = ";", stringsAsFactors = FALSE) %>%
+  mutate(across(where(~ !any(is.na(as.numeric(.)))), ~ as.numeric(.))) %>%
+  mutate(
+    instant = as.numeric(instant),
+    threshold_value = as.numeric(threshold_value),
+    participant_unique = paste0(session, "_P", participant)
+  )
+
+# --- 2. DÉTECTION DU STATUT ---
+df_control <- df_control %>%
+  group_by(participant_unique, round_number) %>%
+  mutate(statut_perso = if_else(any(ressource <= threshold_value, na.rm = TRUE), 
+                                "Crashes", "Survivants")) %>%
+  ungroup()
+
+# --- 1. CHARGEMENT ---
+path_trajectoires <- here("Base de données csv", "Trajectoires_Modele.csv")
+
+df_trajectoires_raw <- read.csv2(path_trajectoires, sep = ";", stringsAsFactors = FALSE) %>%
+  mutate(across(everything(), ~as.numeric(as.character(.))))
+
+# --- 2. SÉLECTION ET NETTOYAGE DES COLONNES THÉORIQUES ---
+df_theo_colonnes <- df_trajectoires_raw %>%
+  select(instant, starts_with("R_co"), starts_with("Ex_co"))
+
+# --- 3. PRÉPARATION DU DF_CONTROL_COMPLET ---
+df_control_complet <- df_control %>%
+  mutate(across(c(round_number, threshold_value, instant, ressource, extraction), as.numeric)) %>%
+  mutate(participant_unique = paste0(session, "_P", participant)) %>%
+  
+  # Détection du crash individuel
+  group_by(participant_unique, round_number) %>%
+  mutate(statut_perso = if_else(any(ressource <= threshold_value, na.rm = TRUE), "Crashes", "Survivants")) %>%
+  ungroup()
+
+# --- 4. JOINTURE (Chaque R_co et E_co devient une colonne du DF) ---
+df_control_complet <- df_control_complet %>%
+  left_join(df_theo_colonnes, by = "instant")
+
+
+
+# --- CALCUL DES MSD SPÉCIFIQUES (VERSION CORRIGÉE) ---
+
+df_control_complet <- df_control_complet %>%
+  mutate(
+    #  Ressource OPTIMUM
+    ressource_optimum_control = case_when(
+      threshold_value == 0   ~ R_co_S0_optimum,
+      threshold_value == 450 ~ R_co_S450_optimum,
+      threshold_value == 650 ~ R_co_S650_optimum,
+      TRUE ~ NA_real_
+    ),
+    #Extraction Optimum
+    extraction_optimum_control = case_when(
+      threshold_value == 0 ~ Ex_co_S0_optimum,
+      threshold_value == 450 ~ Ex_co_S450_optimum,
+      threshold_value == 650 ~ Ex_co_S650_optimum,
+      TRUE ~ NA_real_ 
+    ),
+    
+    #  Ressource MYOPE
+    ressource_myope_control = case_when(
+      threshold_value == 0   ~ R_co_S0_myope,
+      threshold_value == 450 ~ R_co_S450_myope,
+      threshold_value == 650 ~ R_co_S650_myope,
+      TRUE ~ NA_real_
+    ),
+     # Extraction Myope
+    extraction_myope_control = case_when(
+     threshold_value == 0 ~ Ex_co_S0_myope,
+     threshold_value == 450 ~ Ex_co_S450_myope,
+     threshold_value == 650 ~ Ex_co_S650_myope,
+     TRUE ~ NA_real_
+    )
+  ) %>%
+  # 4. Calcul des écarts
+  mutate(
+    msd_ressource_optimum = (ressource - ressource_optimum_control)^2,
+    msd_extraction_optimum = (extraction - extraction_optimum_control)^2,
+    msd_ressource_myope = (ressource - ressource_myope_control)^2,
+    msd_extraction_myope = (extraction - extraction_myope_control)^2
+  )
+```
+
+# Partie 1 : Analyse de la partie control (solo)
+
+## Graphiques courbes en control
+
+```{r}
+# 1. Préparation des données avec les 6 modèles
+df_res_plot_control <- df_trajectoires_raw %>%
+  select(
+    t = instant, 
+    # Courbes Optimum
+    `Optimum (S0)`   = R_co_S0_optimum, 
+    `Optimum (S450)` = R_co_S450_optimum, 
+    `Optimum (S650)` = R_co_S650_optimum,
+    # Courbes Myope
+    `Myope (S0)`     = R_co_S0_myope,
+    `Myope (S450)`   = R_co_S450_myope,
+    `Myope (S650)`   = R_co_S650_myope
+  )
+
+# 2. Le Graphique
+df_res_plot_control %>%
+  pivot_longer(-t, names_to = "Modele", values_to = "Stock") %>%
+  # On crée une colonne pour distinguer le type de stratégie (ligne pleine vs pointillée)
+  mutate(Strategie = if_else(grepl("Optimum", Modele), "Optimum (Long Terme)","Myope (Court Terme)")) %>%
+  
+  ggplot(aes(x = t, y = Stock, color = Modele, linetype = Strategie)) +
+  
+  # Lignes de seuils horizontales
+  geom_hline(yintercept = 450, linetype = "dotted", color = "white", alpha = 0.3) +
+  geom_hline(yintercept = 650, linetype = "dotted", color = "white", alpha = 0.3) +
+  
+  geom_line(linewidth = 1.1) +
+  
+  # Couleurs : Bleu pour 0, Vert pour 450, Rouge pour 650
+  scale_color_manual(values = c(
+    "Optimum (S0)"   = "#377EB8", "Myope (S0)"   = "purple",
+    "Optimum (S450)" = "#4DAF4A", "Myope (S450)" = "white",
+    "Optimum (S650)" = "#E41A1C", "Myope (S650)" = "pink"
+  )) +
+  
+  # Distinction visuelle : Optimum en trait plein, Myope en tirets
+  scale_linetype_manual(values = c("Optimum (Long Terme)" = "solid", "Myope (Court Terme)" = "longdash")) +
+  
+  labs(
+    title = "CONTROL : Comparaison Optimum vs Myope",
+    subtitle = "Les modèles myopes s'effondrent beaucoup plus vite",
+    x = "Temps (instant)", y = "Niveau du Stock",
+    color = "Seuil", linetype = "Stratégie"
+  ) +
+  
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    panel.grid.major = element_line(color = "#333333"),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "white"),
+    legend.position = "bottom",
+    legend.box = "vertical"
+  )
+```
+
+## Effectif des participants en control et statistiques de survie
+
+```{r}
+# 1. On prépare les données (ton code)
+stats_survie_control <- df_control_complet %>%
+  group_by(Round = round_number, Threshold = threshold_value) %>%
+  summarise(
+    Total = n_distinct(participant_unique),
+    Crashes = n_distinct(participant_unique[statut_perso == "Crashes"]),
+    Survivants = Total - Crashes,
+    `Survie (%)` = round((Survivants / Total) * 100, 1),
+    .groups = "drop"
+  )
+
+# 2. On crée le tableau stylisé
+stats_survie_control %>%
+  kable(
+    format = "html", 
+    booktabs = TRUE, 
+    align = "c", 
+    caption = "Statistiques de Survie par Round et Seuil (Solo)"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"), 
+    full_width = FALSE, 
+    position = "center",
+    font_size = 20  
+  ) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#2c3e50") %>% 
+  column_spec(5, bold = TRUE, color = "green") 
+```
+
+```{r}
+plot_control_custom <- function(data, title_label) {
+  # Vérification du nom de variable exact
+  if (!"ressource_optimum_control" %in% colnames(data)) {
+    stop("La colonne 'ressource_optimum_control' est manquante dans les données fournies.")
+  }
+
+  df_avg <- data %>%
+    group_by(instant, threshold_value) %>%
+    summarise(
+      res_moyenne = mean(ressource, na.rm = TRUE),
+      res_opt = first(ressource_optimum_control),
+      res_myope = first(ressource_myope_control),
+      .groups = "drop"
+    )
+
+  ggplot(df_avg, aes(x = instant)) +
+    # 1. Modèle MYOPE (Pointillés - on augmente l'alpha à 0.4)
+    geom_line(aes(y = res_myope), color = "grey70", linetype = "dashed", linewidth = 0.8, alpha = 0.5) +
+    
+    # 2. Modèle OPTIMUM (Ligne pleine - on augmente l'alpha à 0.6)
+    geom_line(aes(y = res_opt), color = "white", linetype = "solid", linewidth = 0.8, alpha = 0.7) +
+    
+    # 3. Données réelles des JOUEURS (Ligne épaisse colorée)
+    geom_line(aes(y = res_moyenne, color = factor(threshold_value)), linewidth = 1.5) +
+    
+    # Annotation textuelle discrète pour le premier panel (facultatif mais pro)
+    annotate("text", x = 250, y = 700, label = "Optimum", color = "white", size = 3, alpha = 0.7) +
+    annotate("text", x = 50, y = 300, label = "Myope", color = "grey70", size = 3, alpha = 0.5) +
+
+    facet_wrap(~threshold_value) +
+    scale_color_manual(values = c("0" = "#377EB8", "450" = "#4DAF4A", "650" = "#E41A1C")) +
+    
+    # On fixe les limites Y pour éviter que le graphique ne "danse" entre les panels
+    coord_cartesian(ylim = c(0, 800)) + 
+    
+    labs(
+      title = title_label, 
+      subtitle = "Trait plein : Optimum | Pointillés : Myope",
+      x = "Temps (s)", y = "Stock Moyen", color = "Seuil"
+    ) +
+    theme_minimal() +
+    theme(
+      plot.background = element_rect(fill = "#1a1a1a", color = NA),
+      panel.background = element_rect(fill = "#1a1a1a", color = NA),
+      text = element_text(color = "white"),
+      panel.grid.major = element_line(color = "#333333", linewidth = 0.2),
+      panel.grid.minor = element_blank(),
+      axis.text = element_text(color = "white"),
+      strip.text = element_text(color = "white", face = "bold", size = 12),
+      legend.position = "bottom"
+    )
+}
+```
+
+## Graphique des courbes de ressources moyennes en fonction du seuil en control
+
+```{r}
+# Recréer les subsets pour être sûr qu'ils contiennent les nouvelles colonnes
+df_r2 <- df_control_complet %>% filter(round_number == 2)
+df_r2_surv  <- df_r2 %>% filter(statut_perso == "Survivants")
+df_r2_crash <- df_r2 %>% filter(statut_perso == "Crashes")
+
+# Affichage
+p1 <- plot_control_custom(df_r2, "Control au Round 2")
+p2 <- plot_control_custom(df_r2_surv, "Control : Survivants")
+p3 <- plot_control_custom(df_r2_crash, "Control : Crashes")
+
+(p1) + plot_layout(guides = "collect") & theme(legend.position = "bottom")
+```
+
+## Survivants
+
+```{r}
+(p2)
+```
+
+## Crashés
+
+```{r}
+(p3)
+```
+
+# II. ANALYSE DE LA VITESSE DE CRASH SOLO
+
+## Tableau de la proportion de personnes survivantes et le temps moyen de crash en control
+
+```{r}
+# 1. Calcul du temps de survie par individu (Solo - Round 2)
+df_survie_temps <- df_control_complet %>%
+  filter(round_number == 2) %>%
+  filter(threshold_value %in% c(450, 650)) %>%
+  group_by(participant_unique, round_number, threshold_value) %>%
+  summarise(
+    # Instant du crash ou temps max (600s) si survie
+    temps_survie = if(any(ressource <= threshold_value)) min(instant[ressource <= threshold_value]) else max(instant),
+    a_crashe = any(ressource <= threshold_value),
+    .groups = "drop"
+  )
+
+# 2. Calcul des statistiques descriptives
+df_comparaison_kable <- df_survie_temps %>%
+  group_by(threshold_value, round_number) %>%
+  summarise(
+    Temps_Moyen_Survie = mean(temps_survie, na.rm = TRUE),
+    Mediane_Survie = median(temps_survie, na.rm = TRUE),
+    SD_Survie = sd(temps_survie, na.rm = TRUE),
+    Nb_Crashs = sum(a_crashe, na.rm = TRUE),
+    N_Total = n(),
+    Taux_Survie = round((1 - (Nb_Crashs / N_Total)) * 100, 1),
+    .groups = "drop"
+  ) %>%
+  arrange(threshold_value) %>%
+  mutate(Condition = paste0("Seuil ", threshold_value)) %>%
+  # On sélectionne et ordonne les colonnes pour le tableau
+  select(Condition, round_number, Temps_Moyen_Survie, Mediane_Survie, SD_Survie, Nb_Crashs, Taux_Survie) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 1)))
+
+
+
+kable(df_comparaison_kable, 
+      col.names = c("Condition", "Round", "Moyenne (s)", "Médiane (s)", "Écart-type", "Nb Crashs", "Survie (%)"),
+      align = "clccccc",
+      caption = "Analyse détaillée de la survie (Solo - Round 2)") %>%
+  kable_styling(full_width = TRUE, font_size = 18) %>%
+  # Style sur les 7 colonnes
+  column_spec(1:7, color = "white", background = "#1a1a1a") %>%
+  # Mise en avant des stats centrales (Moyenne et Médiane)
+  column_spec(3:4, bold = TRUE, color = "#ffce67") %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#333333") %>%
+  collapse_rows(columns = 1, valign = "middle") %>%
+  # Ligne de séparation entre les blocs de seuils (ici entre 450 et 650)
+  row_spec(1, extra_css = "border-bottom: 2px solid #555555;")
+```
+
+## Temps de survies des crashs en control.
+
+```{r}
+df_stats_crash <- df_survie_temps %>%
+  filter(a_crashe == TRUE) %>%
+  filter(round_number == 2) %>%
+  group_by(threshold_value, round_number) %>%
+  summarise(
+    Moyenne_Crash = mean(temps_survie, na.rm = TRUE),
+    Mediane_Crash = median(temps_survie, na.rm = TRUE),
+    Ecart_Type_Crash = sd(temps_survie, na.rm = TRUE),
+    Nb_Observations = n(),
+    .groups = "drop"
+  ) %>%
+  arrange(threshold_value, round_number)
+
+# Affichage du tableau de synthèse
+kable(df_stats_crash, 
+      digits = 1,
+      col.names = c("Seuil", "Round", "Moyenne (s)", "Médiane (s)", "Écart-type", "N (Crashs)"),
+      align = "clcccc",
+      caption = "Statistiques descriptives du temps de crash (Groupes crashés uniquement)") %>%
+  kable_styling(full_width = TRUE, font_size = 18) %>%
+  column_spec(1:6, color = "white", background = "#1a1a1a") %>%
+  column_spec(3:4, bold = TRUE, background = "#2c3e50") %>% # Met en avant Moyenne et Médiane
+  row_spec(0, bold = TRUE, color = "white", background = "#333333") %>%
+  collapse_rows(columns = 1, valign = "middle")
+```
+
+# III. Calculs des gains moyens finaux
+
+## Quel groupe a reçu le plus de ressources à la fin en control ?
+
+```{r}
+# 1. Calcul des gains par participant pour le Round 2 uniquement
+gains_control_indiv <- df_control_complet %>%
+  filter(round_number == 2) %>%
+  mutate(part_payoff = as.numeric(as.character(part_payoff))) %>%
+  group_by(participant_unique, threshold_value) %>%
+  summarise(
+    Gain_Final = last(part_payoff),
+    .groups = 'drop'
+  )
+
+# 2. Préparation du tableau (Moyenne par seuil)
+tableau_gains_final_control <- gains_control_indiv %>%
+  group_by(threshold_value) %>%
+  summarise(Round_2 = mean(Gain_Final, na.rm = TRUE), .groups = 'drop') %>%
+  mutate(across(where(is.numeric), ~ round(.x, 1))) %>%
+  arrange(threshold_value)
+
+# 3. Rendu Kable (Style sombre, 3 colonnes)
+tableau_gains_final_control %>%
+  kable(
+    col.names = c("Seuil de Crash", "Round 2"),
+    align = "clc",
+    caption = "Gains moyens finaux par participant (SOLO) - Round 2"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = TRUE,
+    font_size = 18
+  ) %>%
+  # Application du style sur les 3 colonnes existantes
+  column_spec(1:2, color = "white", background = "#1a1a1a") %>%
+  # Mise en avant de la colonne 3 (Moyenne Globale)
+  column_spec(2, bold = TRUE, background = "#2c3e50") %>% 
+  row_spec(0, bold = TRUE, color = "white", background = "#333333") %>%
+  row_spec(1:nrow(tableau_gains_final_control), extra_css = "border-bottom: 1px solid #444444;")
+```
+
+## Graphique control
+
+```{r}
+# Graphique CONTROL : Gains au Round 2 par Seuil
+ggplot(gains_control_indiv, 
+       aes(x = as.factor(threshold_value), y = Gain_Final, fill = as.factor(threshold_value))) +
+  geom_boxplot(alpha = 0.7, outlier.shape = 1, width = 0.6) +
+  # Points pour montrer la distribution réelle des participants solo
+  geom_jitter(width = 0.15, alpha = 0.4, size = 1) +
+  # Couleurs distinctes pour les 3 seuils
+  scale_fill_manual(values = c("0" = "#4C72B0", "450" = "#55A868", "650" = "#C44E52")) +
+  theme_minimal() +
+  labs(
+    title = "Gains Finaux en Solo (Control) : Round 2",
+    subtitle = "Comparaison de la performance nette selon le seuil de crash",
+    x = "Seuil de Crash",
+    y = "Gain Net (Payoff)",
+    caption = "Chaque point représente un participant"
+  ) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 16),
+    axis.title = element_text(face = "bold")
+  )
+```
+
+## Comparaison des gains moyens en fonction des survivants et des crashés en control.
+
+```{r}
+# Préparation des gains pour le groupe CONTROL - ROUND 2 SEULEMENT
+gains_control_statut_r2 <- df_control_complet %>%
+  # ON FILTRE UNIQUEMENT LE ROUND 2
+  filter(round_number == 2) %>% 
+  group_by(participant_unique) %>%
+  mutate(
+    # Détection du crash sur le stock de ressource solo
+    statut_calcule = if_else(any(ressource <= threshold_value & threshold_value > 0), 
+                             "Crashé", "Survivant"),
+    part_payoff = as.numeric(as.character(part_payoff))
+  ) %>%
+  filter(instant == max(instant)) %>%
+  summarise(
+    threshold_value = first(threshold_value),
+    Gain_Final = last(part_payoff),
+    statut = first(statut_calcule),
+    .groups = 'drop'
+  ) %>%
+  mutate(statut = factor(statut, levels = c("Survivant", "Crashé")))
+```
+
+Graphique de visualisation (Boxplot)
+
+```{r}
+ggplot(gains_control_statut_r2, aes(x = statut, y = Gain_Final, fill = statut)) +
+  
+  # Boxplot sans les points individuels pour la clarté
+  geom_boxplot(alpha = 0.7, outlier.shape = 19) + 
+  
+  # Facettage par Seuil uniquement (puisque le Round est fixe)
+  facet_wrap(~threshold_value, scales = "free_y", labeller = label_both) +
+  
+  # Échelles et Couleurs
+  scale_fill_manual(values = c("Crashé" = "#C44E52", "Survivant" = "#55A868")) +
+  coord_cartesian(ylim = c(0, NA)) + 
+  
+  # Cosmétique
+  theme_minimal() +
+  labs(
+    title = "Gains Finaux Solo (Round 2) : Survivants vs Crashés",
+    subtitle = "Analyse de l'impact financier du crash par seuil",
+    y = "Gain Cumulé Final",
+    x = ""
+  ) +
+  theme(
+    legend.position = "bottom",
+    strip.text = element_text(face = "bold", size = 12),
+    panel.grid.minor = element_blank()
+  )
+```
+
+# IV. MSD de la ressource.
+
+```{r}
+targets_opti_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_control_0   = R_co_S0_optimum, 
+    target_control_450 = R_co_S450_optimum, 
+    target_control_650 = R_co_S650_optimum,
+  )
+
+targets_myope_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_control_0   = R_co_S0_myope, 
+    target_control_450 = R_co_S450_myope, 
+    target_control_650 = R_co_S650_myope,
+  )
+
+# 1. Calcul du MSD moyen par participant pour le Round 2 uniquement
+df_msd_final_r2 <- df_control_complet %>%
+  filter(round_number == 2) %>%
+  group_by(participant_unique, threshold_value, statut_perso) %>%
+  summarise(
+    MSD_Optimum = mean(msd_ressource_optimum, na.rm = TRUE),
+    MSD_Myope = mean(msd_ressource_myope, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# 2. Préparation des données pour le graphique (Format Long)
+df_plot_msd_r2 <- df_msd_final_r2 %>%
+  pivot_longer(
+    cols = c(MSD_Optimum, MSD_Myope),
+    names_to = "Modele",
+    values_to = "MSD_Valeur"
+  ) %>%
+  mutate(Modele = case_when(
+    Modele == "MSD_Optimum" ~ "Optimum",
+    Modele == "MSD_Myope" ~ "Modèle Myope",
+    TRUE ~ Modele
+  ))
+```
+
+## Graph de l'évolution de la précision stratégique (Round 2)
+
+```{r}
+ggplot(df_plot_msd_r2, aes(x = Modele, y = MSD_Valeur, fill = Modele)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  # Jitter avec couleurs adaptées au fond sombre
+  geom_jitter(width = 0.2, alpha = 0.4, color = "#cccccc", size = 0.8) +
+  # Facet par seuil pour comparer l'erreur selon le risque
+  facet_wrap(~threshold_value, labeller = label_both) +
+  labs(
+    title = "Précision Stratégique en Solo (Round 2)",
+    subtitle = "MSD Ressource : Plus l'erreur est basse, plus le participant suit le modèle",
+    x = "Modèle de Référence",
+    y = "Erreur (MSD Ressource)"
+  ) +
+  # Style sombre Reveal.js
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    axis.text = element_text(color = "white"),
+    strip.text = element_text(color = "white", face = "bold", size = 12),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "#333333"),
+    panel.grid.minor = element_blank()
+  ) +
+  scale_fill_manual(values = c("Optimum" = "#55A868", "Modèle Myope" = "#4C72B0"))
+```
+
+## Evolution stratégique des survivants.
+
+```{r}
+#| label: prep-msd-final-fix
+
+# Création du dataframe de base avec le statut de crash
+df_msd_statut <- df_control_complet %>%
+  filter(round_number == 2) %>%
+  group_by(participant_unique, threshold_value) %>%
+  summarise(
+    MSD_Optimum = mean(msd_ressource_optimum, na.rm = TRUE),
+    MSD_Myope = mean(msd_ressource_myope, na.rm = TRUE),
+    # On détermine si l'individu a crashé ou non au cours du round
+    statut_perso = if_else(any(ressource <= threshold_value & threshold_value > 0), "Crashé", "Survivant"),
+    .groups = "drop"
+  )
+
+# 1. On filtre et on nettoie immédiatement les facteurs
+df_plot_msd_statut <- df_msd_statut %>%
+  filter(threshold_value != 0) %>% 
+  mutate(
+    statut_affichage = case_when(
+      statut_perso == "Survivant" ~ "Survivants",
+      statut_perso == "Crashé"    ~ "Crashés",
+      TRUE ~ statut_perso
+    ),
+    seuil_affichage = paste0("Seuil ", threshold_value)
+  ) %>%
+  pivot_longer(
+    cols = c(MSD_Optimum, MSD_Myope),
+    names_to = "Modele",
+    values_to = "MSD_Valeur"
+  ) %>%
+  mutate(
+    Modele = if_else(Modele == "MSD_Optimum", "Optimum", "Modèle Myope"),
+    # IMPORTANT : factor() puis droplevels() pour supprimer le Seuil 0 de la mémoire de R
+    statut_affichage = factor(statut_affichage, levels = c("Survivants", "Crashés")),
+    seuil_affichage = factor(seuil_affichage)
+  ) %>%
+  droplevels() # <--- CETTE LIGNE SUPPRIME LE SEUIL 0 DES FACETTES
+```
+
+```{r}
+#| label: graph-msd-survivants
+#| fig-height: 5
+
+df_plot_survivants <- df_plot_msd_statut %>% filter(statut_affichage == "Survivants")
+
+ggplot(df_plot_survivants, aes(x = Modele, y = MSD_Valeur, fill = Modele)) +
+  geom_boxplot(alpha = 0.6, outlier.shape = NA) +
+  geom_jitter(width = 0.15, alpha = 0.4, color = "white", size = 1) +
+  facet_wrap(~ seuil_affichage, labeller = label_value) +
+  labs(
+    title = "Précision Stratégique : Les Survivants",
+    subtitle = "Comparaison de l'erreur sur les seuils critiques (450 & 650)",
+    x = NULL, y = "Erreur Moyenne (MSD)"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    axis.text = element_text(color = "white"),
+    strip.text = element_text(color = "#55A868", face = "bold", size = 14),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "#333333")
+  ) +
+  scale_fill_manual(values = c("Optimum" = "#55A868", "Modèle Myope" = "#4C72B0"))
+```
+
+## Crashés.
+
+```{r}
+#| label: graph-msd-krashes
+#| fig-height: 5
+
+df_plot_krashes <- df_plot_msd_statut %>% filter(statut_affichage == "Crashés")
+
+ggplot(df_plot_krashes, aes(x = Modele, y = MSD_Valeur, fill = Modele)) +
+  geom_boxplot(alpha = 0.6, outlier.shape = NA) +
+  geom_jitter(width = 0.15, alpha = 0.4, color = "white", size = 1) +
+  facet_wrap(~ seuil_affichage, labeller = label_value) + 
+  labs(
+    title = "Précision Stratégique : Les Crashés",
+    subtitle = "Écart aux modèles pour les groupes ayant épuisé la ressource",
+    x = NULL, y = "MSD"
+  ) +
+  theme_minimal() + 
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a"),
+    panel.background = element_rect(fill = "#1a1a1a"),
+    text = element_text(color = "white"),
+    axis.text = element_text(color = "white"),
+    strip.text = element_text(color = "#C44E52", face = "bold", size = 14),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "#333333")
+  ) +
+  scale_fill_manual(values = c("Optimum" = "#55A868", "Modèle Myope" = "#4C72B0"))
+```
+
+```{r}
+# 1. Calcul des MSD et classification par Round
+typo_control <- df_control_complet %>%
+  filter(round_number == 2) %>%
+  group_by(round_number, participant_unique, threshold_value) %>% 
+  summarise(
+    msd_Opt = mean(msd_ressource_optimum, na.rm = TRUE),
+    msd_Myo = mean(msd_ressource_myope, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    # Classification Solo
+    Meilleur_Modele = case_when(
+      msd_Opt <= msd_Myo ~ "Optimum (Long Terme)",
+      msd_Myo < msd_Opt  ~ "Myope (Court Terme)",
+      TRUE               ~ "Indéterminé"
+    )
+  )
+
+# 2. Création de l'ID fixe pour le suivi longitudinal
+typo_control <- typo_control %>%
+  mutate(
+    # On enlève le suffixe (ex: _R1) pour retrouver l'ID racine du participant
+    participant_id_fixe = as.factor(str_sub(participant_unique, 1, -4))
+  )
+```
+
+```{r}
+df_control_complet <- df_control_complet %>%
+  mutate(participant_id_fixe = as.factor(str_sub(participant_unique, 1, -4)))
+
+# Préparation pour le modèle logistique (Crash au Round 2)
+df_logit_control_R2 <- df_control_complet %>%
+  filter(round_number == 2) %>%
+  group_by(participant_unique, threshold_value) %>%
+  summarise(
+    # On vérifie si le stock final a touché le seuil
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    crash = if_else(stock_final <= threshold_value & threshold_value > 0, 1, 0),
+    threshold_value = as.factor(threshold_value)
+  )
+```
+
+```{r}
+# --- Modèle MSD Optimum
+# Pas de round_number ici car on est sur un seul round.
+mod_msd_opti <- lm(msd_ressource_optimum ~ threshold_value, 
+                   data = filter(df_control_complet, round_number == 2))
+```
+
+```{r}
+# --- Modèle Ressource ---
+modele_ressource_R2 <- lm(ressource ~ threshold_value, 
+                          data = filter(df_control_complet, round_number == 2))
+```
+
+```{r}
+# --- Modèle Logistique de Crash ---
+modele_crash_R2_control <- glm(crash ~ threshold_value, 
+                       data = df_logit_control_R2, 
+                       family = binomial)
+```
+
+## Tableau de probabilités de crash en fonction du round et du seuil avec un modèle logistique
+
+```{r}
+# 1. Reconstruction du dataframe pour le Logit (Control - Round 2)
+df_logit_control <- df_control_complet %>%
+  filter(round_number == 2) %>%
+  group_by(participant_unique, threshold_value) %>%
+  summarise(
+    # On vérifie le stock à la fin du round
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    # Crash = 1 si le stock a touché ou franchi le seuil (si seuil > 0)
+    crash = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    threshold_value = as.factor(threshold_value)
+  )
+
+# 2. Modèle logistique
+modele_crash_R2 <- glm(crash ~ threshold_value, 
+                       data = df_logit_control, 
+                       family = binomial)
+
+# 3. Création de la grille de prédiction (Seulement Round 2)
+nouveaux_points <- data.frame(
+  threshold_value = levels(df_logit_control$threshold_value)
+)
+
+# Calcul des probabilités de crash (0 à 1)
+nouveaux_points$prob_crash <- predict(modele_crash_R2, nouveaux_points, type = "response")
+
+# 4. Mise en forme du tableau final
+tableau_prob_crash <- nouveaux_points %>%
+  mutate(prob_crash = paste0(round(prob_crash * 100, 1), " %")) %>%
+  select(Seuil = threshold_value, `Probabilité de Crash (R2)` = prob_crash)
+
+
+tableau_prob_crash %>%
+  kable(
+    align = "cc",
+    caption = "Probabilités de crash prédites par le modèle logistique (Solo - Round 2)"
+  ) %>%
+  kable_styling(full_width = TRUE, font_size = 18) %>%
+  # Style visuel  row_spec(0, bold = TRUE, background = "#333333", color = "white") %>%
+  column_spec(1, bold = TRUE, background = "#1a1a1a", color = "white") %>%
+  column_spec(2, background = "#1a1a1a", color = "#C44E52", bold = TRUE)
+```
+
+## Prédiction avec le genre et le niveau de patience 
+
+```{r}
+#| label: tab-prediction-patience-gender-final
+# 1. Préparation (identique)
+df_logit_v2 <- df_control_complet %>%
+  group_by(participant, threshold_value, gender, patience) %>%
+  summarise(
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    crash = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    threshold_value = as.factor(threshold_value),
+    gender = as.factor(gender),
+    patience = as.factor(patience)
+  )
+
+# 2. Modèle
+modele_crash_complet <- glm(crash ~ threshold_value + gender + patience, 
+                            data = df_logit_v2, 
+                            family = binomial)
+
+# 3. Grille de prédiction
+nouveaux_points <- expand.grid(
+  threshold_value = c("450", "650"),
+  gender = levels(df_logit_v2$gender),
+  patience = levels(df_logit_v2$patience)
+)
+
+nouveaux_points$prob_crash <- predict(modele_crash_complet, nouveaux_points, type = "response")
+
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    # Conversion en numérique pour l'axe X (évite l'effet "escalier" saccadé)
+    Patience_num = as.numeric(as.character(patience)),
+    # Traduction du code binaire en étiquettes textuelles
+    gender_plot = case_when(
+      gender == 1 ~ "Homme",
+      gender == 0 ~ "Femme",
+      TRUE ~ as.character(gender)
+    )
+  ) 
+
+# 2. Création du graphique avec ggplot2
+ggplot(nouveaux_points, aes(x = Patience_num, y = prob_crash, color = gender_plot, group = gender_plot)) +
+  # Points et lignes de prédiction
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  
+  # Séparation par seuil
+  facet_wrap(~paste("Seuil", threshold_value)) +
+  
+  # Échelles et Couleurs (Désormais bien synchronisées)
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  scale_color_manual(
+    values = c("Homme" = "#377EB8", "Femme" = "#E41A1C")
+  ) +
+  
+  # Labels
+  labs(
+    title = "Impact du niveau de patience sur la probabilité de crash",
+    subtitle = "Prédictions issues du modèle logistique mixte (glmer)",
+    x = "Niveau de patience (Auto-déclaré)",
+    y = "Probabilité de Crash prédite",
+    color = "Genre"
+  ) +
+  
+  # Design sombre
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    panel.grid.major = element_line(color = "#333333"),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "white"),
+    strip.text = element_text(color = "white", face = "bold", size = 12),
+    legend.position = "bottom"
+  )
+```
+
+## Prédiction avec aversion au risque déclarée et au genre
+
+```{r}
+#| label: tab-prediction-risk-gender-dual
+# 1. Préparation (Aversion au risque + Genre)
+df_logit_v3 <- df_control_complet %>%
+  group_by(participant, threshold_value, RISK_general, gender) %>%
+  summarise(
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    crash = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    threshold_value = as.factor(threshold_value),
+    RISK_general = as.factor(RISK_general),
+    gender = as.factor(gender)
+  )
+
+# 2. Modèle logistique (avec interaction ou simple addition)
+# J'ajoute gender ici pour qu'il soit pris en compte dans le calcul
+modele_risk_gender <- glm(crash ~ threshold_value + RISK_general + gender, 
+                          data = df_logit_v3, 
+                          family = binomial)
+
+# 3. Grille de prédiction croisée
+nouveaux_points <- expand.grid(
+  threshold_value = c("450", "650"),
+  RISK_general = levels(df_logit_v3$RISK_general),
+  gender = levels(df_logit_v3$gender)
+)
+
+# Calcul des probabilités
+nouveaux_points$prob_crash <- predict(modele_risk_gender, nouveaux_points, type = "response")
+
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    RISK_num = as.numeric(as.character(RISK_general)),
+    # FORCE le renommage pour correspondre exactement au scale_color_manual
+    # On gère les cas courants (Male/Femelle ou Homme/Femme)
+    gender_plot = case_when(
+      gender == 1 ~ "Homme",
+      gender == 0 ~ "Femme",
+      TRUE ~ as.character(gender)
+    )
+  )
+
+# 2. Création du graphique
+ggplot(nouveaux_points, aes(x = RISK_num, y = prob_crash, color = gender_plot, group = gender_plot)) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  facet_wrap(~paste("Seuil", threshold_value)) +
+  
+  # L'astuce est ici : les noms dans 'values' doivent être identiques à 'gender_plot'
+  scale_color_manual(
+    values = c("Homme" = "#377EB8", "Femme" = "#E41A1C")
+  ) +
+  
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  labs(
+    title = "Impact de l'aversion au risque sur la probabilité de crash",
+    subtitle = "Prédictions issues du modèle logistique mixte (glmer)",
+    x = "Niveau de risque déclaré (RISK_general)",
+    y = "Probabilité de Crash prédite",
+    color = "Genre"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    panel.grid.major = element_line(color = "#333333"),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "white"),
+    strip.text = element_text(color = "white", face = "bold", size = 12),
+    legend.position = "bottom"
+  )
+```
+
+## Prédiction avec aversion au risque mesurée et au genre
+
+```{r}
+#| label: tab-prediction-risk-bret
+# 1. Préparation propre (Sécurité sur le crash + filtres)
+df_logit_bret <- df_control_complet %>%
+  group_by(participant, threshold_value, BRET_boxes_collected, gender) %>%
+  summarise(
+    # Un crash a eu lieu si la ressource a touché/dépassé le seuil à un moment donné
+    crash = if_else(any(ressource <= threshold_value) & first(threshold_value) > 0, 1, 0),
+    .groups = 'drop'
+  ) %>%
+  # On retire le seuil 0 car le crash y est mathématiquement impossible
+  filter(as.numeric(as.character(threshold_value)) > 0) %>%
+  mutate(
+    threshold_value = factor(threshold_value, levels = c("450", "650")),
+    gender = as.factor(gender)
+  )
+
+# 2. Modèle logistique
+modele_bret_gender <- glm(crash ~ threshold_value + BRET_boxes_collected + gender, 
+                          data = df_logit_bret, 
+                          family = binomial)
+
+# 3. Grille de prédiction dynamique
+nouveaux_points <- expand.grid(
+  threshold_value = levels(df_logit_bret$threshold_value),
+  BRET_boxes_collected = seq(min(df_logit_bret$BRET_boxes_collected, na.rm = TRUE), 
+                             max(df_logit_bret$BRET_boxes_collected, na.rm = TRUE), 
+                             length.out = 100),
+  gender = levels(df_logit_bret$gender)
+)
+
+# Calcul des probabilités de crash
+nouveaux_points$prob_crash <- predict(modele_bret_gender, nouveaux_points, type = "response")
+
+# Recodage propre du genre pour le graphique
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    gender_plot = case_when(
+      gender == 1 ~ "Homme",
+      gender == 0 ~ "Femme",
+      TRUE ~ as.character(gender)
+    )
+  )
+
+# 4. Création du graphique GGPLOT
+ggplot(nouveaux_points, aes(x = BRET_boxes_collected, y = prob_crash, color = gender_plot)) +
+  geom_line(linewidth = 1.2) +
+  facet_wrap(~paste("Seuil", threshold_value)) +
+  
+  scale_color_manual(
+    values = c("Homme" = "#377EB8", "Femme" = "#E41A1C")
+  ) +
+  
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  labs(
+    title = "Impact de la prise de risque (BRET) sur la probabilité de crash",
+    subtitle = "Modèle logistique : condition SOLO (Round 2)",
+    x = "Nombre de boîtes collectées (BRET)",
+    y = "Probabilité de Crash prédite",
+    color = "Genre"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    panel.grid.major = element_line(color = "#333333"),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "white"),
+    strip.text = element_text(color = "white", face = "bold", size = 12),
+    legend.position = "bottom"
+  )
+```
+
+
+## Modèle économétrique par rapport à l'extraction moyenne théorique opti et myope.
+
+```{r}
+# Filtrage pour le Round 2 et les conditions avec seuil (450 et 650)
+df_mixte_final <- df_control_complet %>%
+  filter(round_number == 2, threshold_value > 0) %>%
+  group_by(participant_unique) %>%
+  summarise(
+    # Binaire : 1 si le stock a touché le seuil à un moment donné, 0 sinon
+    crash = if_else(any(ressource <= threshold_value), 1, 0),
+    # Moyenne de l'extraction cible "Optimum" sur le round
+    ext_opti_moyenne = mean(extraction_optimum_control, na.rm = TRUE),
+    # Moyenne de l'extraction cible "Myope" sur le round
+    ext_myope_moyenne = mean(extraction_myope_control, na.rm = TRUE),
+    # Identifiant fixe pour l'effet aléatoire
+    participant_id = first(participant_id_fixe),
+    .groups = "drop"
+  )
+```
+
+## 
+
+```{r}
+# Estimation avec l'optimiseur bobyqa pour faciliter la convergence
+modele_strategies <- glmer(
+  crash ~ ext_opti_moyenne + ext_myope_moyenne + (1 | participant_id), 
+  data = df_mixte_final, 
+  family = binomial,
+  control = glmerControl(optimizer = "bobyqa")
+)
+```
+
+```{r}
+# Extraction des coefficients fixes
+coefs_fixes <- fixef(modele_strategies)
+
+# Calcul manuel des erreurs standards (SE)
+se_fixes <- sqrt(diag(vcov(modele_strategies)))
+
+# Rendu du tableau de résultats
+stargazer(modele_strategies, 
+          type = "text", 
+          title = "Déterminants du Crash : Stratégies Optimum vs Myope",
+          coef = list(coefs_fixes),
+          se = list(se_fixes),
+          family = TRUE,
+          star.cutoffs = c(0.05, 0.01, 0.001),
+          report = "vcs*", # Affiche Variable, Coeff, SE et Étoiles
+          dep.var.labels = "Probabilité de Crash (Binaire)",
+          covariate.labels = c("Extraction Moyenne Optimum", "Extraction Moyenne Myope"),
+          omit.table.layout = "n",
+          notes = "Modèle logistique à effets mixtes (GLMER)")
+```
+
+# Partie 2 : Analyse du jeu (duo)
+
+```{r}
+# Chargement des bases de données
+path_jeu <- here("Base de données csv", "data_jeu_seuil.csv")
+df_jeu_ <- read.csv2(path_jeu, sep = ";", stringsAsFactors = FALSE) %>%
+  # 1. Conversion numérique sécurisée
+  mutate(across(where(~ !any(is.na(as.numeric(.)))), ~ as.numeric(.))) %>%
+  
+  # 2. Création des variables clés
+  mutate(
+    instant = as.numeric(instant),
+    threshold_value = as.numeric(threshold_value),
+    
+    # Création de l'ID groupe unique (Session + Round + ID groupe de la session)
+    group_uid = paste0(session, "_R", round_number, "_G", group_id_in_subsession),
+    
+    # On garde quand même l'ID participant au cas où, mais l'UID est maintenant le groupe
+    participant_unique = paste0(session, "_P", participant)
+  )
+
+# --- 2. DÉTECTION DU STATUT ---
+
+df_jeu_ <-df_jeu_ %>%
+  group_by(participant_unique, round_number) %>%
+  mutate(statut_perso = if_else(any(ressource <= threshold_value, na.rm = TRUE), 
+                                "Crashes", "Survivants")) %>%
+  ungroup()
+
+# --- 1. CHARGEMENT ---
+path_trajectoires <- here("Base de données csv", "Trajectoires_Modele.csv")
+
+df_trajectoires_raw <- read.csv2(path_trajectoires, sep = ";", stringsAsFactors = FALSE) %>%
+  mutate(across(everything(), ~as.numeric(as.character(.))))
+
+# --- 2. SÉLECTION ET NETTOYAGE DES COLONNES THÉORIQUES ---
+df_theo_colonnes <- df_trajectoires_raw %>%
+  select(instant, starts_with("R_jeu"), starts_with("Ex_jeu"))
+
+
+df_jeu_complet <-df_jeu_ %>%
+  mutate(across(c(round_number, threshold_value, instant, ressource, extraction), as.numeric)) %>%
+  mutate(group_uid = paste0(session, "_P", participant)) %>%
+  
+  # Détection du crash individuel
+  group_by(group_uid, round_number) %>%
+  mutate(statut_perso = if_else(any(ressource <= threshold_value, na.rm = TRUE), "Crashes", "Survivants")) %>%
+  ungroup()
+
+# ---  JOINTURE (Chaque R_co et Ex_co devient une colonne du DF) ---
+df_jeu_complet <-df_jeu_complet %>%
+  left_join(df_theo_colonnes, by = "instant")
+
+
+# --- CALCUL DES MSD SPÉCIFIQUES (VERSION CORRIGÉE) ---
+
+df_jeu_complet <-df_jeu_complet %>%
+  mutate(
+    #Ressource Feedback
+    ressource_fb_jeu = case_when(
+      threshold_value == 0 ~ R_jeu_S0_fb,
+      TRUE ~ NA_real_
+    ),
+    #Extraction feedback
+    extraction_fb_jeu = case_when(
+      threshold_value == 0 ~ Ex_jeu_S0_fb,
+      TRUE ~ NA_real_
+    ),
+    #  Ressource OPTIMUM Social
+    ressource_os_jeu = case_when(
+      threshold_value == 0 ~ R_jeu_S0_os,
+      TRUE ~ NA_real_
+    ),
+    #Extraction Optimum Social
+    extraction_os_jeu = case_when(
+      threshold_value == 0 ~ Ex_jeu_S0_os,
+      TRUE ~ NA_real_ 
+    ),
+    
+    #  Ressource MYOPE
+    ressource_myope_jeu = case_when(
+      threshold_value == 0 ~ R_jeu_S0_my,
+      TRUE ~ NA_real_
+    ),
+     # Extraction Myope
+    extraction_myope_jeu = case_when(
+     threshold_value == 0 ~ Ex_jeu_S0_my,
+     TRUE ~ NA_real_
+    ),
+    #Ressource Open Loop
+    ressource_ol_jeu = case_when(
+      threshold_value == 0 ~ R_jeu_S0_ol,
+      threshold_value == 450 ~ R_jeu_S450_ol,
+      threshold_value == 650 ~ R_jeu_S650_ol,
+      TRUE ~ NA_real_
+    ),
+    #Extraction Open Loop
+    extraction_ol_jeu = case_when(
+      threshold_value == 0 ~ Ex_jeu_S0_ol,
+      threshold_value == 450 ~ Ex_jeu_S450_ol,
+      threshold_value == 650 ~ Ex_jeu_S650_ol,
+      TRUE ~ NA_real_
+  )) %>%
+  # 4. Calcul des écarts
+  mutate(
+    msd_ressource_os = (ressource - ressource_os_jeu)^2,
+    msd_extraction_os = (extraction - extraction_os_jeu)^2,
+    msd_ressource_myope = (ressource - ressource_myope_jeu)^2,
+    msd_extraction_myope = (extraction - extraction_myope_jeu)^2,
+    msd_ressource_ol = (ressource - ressource_ol_jeu)^2,
+    msd_extraction_ol = (extraction - extraction_ol_jeu)^2,
+    msd_ressource_fb = (ressource - ressource_fb_jeu)^2,
+    msd_extraction_fb = (extraction - extraction_fb_jeu)^2
+  )
+
+## 
+df_final_jeu <- df_jeu_complet %>%
+  # On utilise le nom exact de ta colonne : group_threshold_crossed
+  # On s'assure qu'elle est traitée comme un logique (TRUE/FALSE)
+  mutate(statut_groupe = if_else(group_threshold_crossed == 1 | group_threshold_crossed == TRUE, 
+                                 "Crashes", "Survivants")) %>%
+  # Création de l'ID de groupe unique (Session + Round + Numéro de groupe)
+  mutate(group_uid = paste0(session, "_R", round_number, "_G", group_id_in_subsession)) %>%
+  ungroup()
+
+df_final_jeu <- df_final_jeu %>%
+  group_by(group_uid) %>%
+  # On crée le statut groupe basé sur les individus
+  mutate(statut_groupe_auto = if_else(any(statut_perso == "Crashes"), "Crashes", "Survivants")) %>%
+  ungroup()
+```
+
+## Graphique des courbes théoriques en jeu
+
+```{r}
+## Graphique des courbes théoriques - JEU SOCIAL
+# 1. Préparation des données avec les 6 modèles spécifiés
+df_res_plot_jeu <- df_trajectoires_raw %>%
+  select(
+    t = instant, 
+    # Modèles sans seuil (S0 uniquement)
+    `Optimum Social (S0)` = R_jeu_S0_os, 
+    `Myope (S0)`          = R_jeu_S0_my,
+    `Feedback (S0)`       = R_jeu_S0_fb,
+    # Modèle avec seuils (Open Loop)
+    `Open Loop (S0)`      = R_jeu_S0_ol,
+    `Open Loop (S450)`    = R_jeu_S450_ol, 
+    `Open Loop (S650)`    = R_jeu_S650_ol
+  )
+
+# 2. Le Graphique
+df_res_plot_jeu %>%
+  pivot_longer(-t, names_to = "Modele", values_to = "Stock") %>%
+  # On distingue les types de stratégies pour la linetype
+  mutate(Strategie = case_when(
+    grepl("Optimum", Modele) ~ "Coopération (OS)",
+    grepl("Feedback", Modele) ~ "Adaptatif (FB)",
+    grepl("Myope", Modele)    ~ "Surexploitation (MY)",
+    TRUE                      ~ "Planification Fixe (OL)"
+  )) %>%
+  
+  ggplot(aes(x = t, y = Stock, color = Modele, linetype = Strategie)) +
+  
+  # Lignes de seuils horizontales (Référence visuelle)
+  geom_hline(yintercept = 450, linetype = "dotted", color = "white", alpha = 0.3) +
+  geom_hline(yintercept = 650, linetype = "dotted", color = "white", alpha = 0.3) +
+  
+  geom_line(linewidth = 1.1) +
+  
+  # Couleurs : Palette adaptée pour distinguer les seuils OL et les modèles fixes
+  scale_color_manual(values = c(
+    "Optimum Social (S0)" = "#377EB8", # Bleu
+    "Feedback (S0)"       = "#4DAF4A", # Vert
+    "Myope (S0)"          = "purple",
+    "Open Loop (S0)"      = "gray60",
+    "Open Loop (S450)"    = "#FF7F00", # Orange
+    "Open Loop (S650)"    = "#E41A1C"  # Rouge
+  )) +
+  
+  # Distinction visuelle des types de comportement
+  scale_linetype_manual(values = c(
+    "Coopération (OS)"    = "solid", 
+    "Adaptatif (FB)"      = "dotdash",
+    "Surexploitation (MY)" = "longdash",
+    "Planification Fixe (OL)" = "dashed"
+  )) +
+  
+  labs(
+    title = "JEU SOCIAL : Comparaison des Modèles Théoriques",
+    subtitle = "Seul l'Open Loop s'adapte aux seuils ; FB et OS visent la durabilité",
+    x = "Temps (s)", y = "Stock Moyen",
+    color = "Modèle et Seuil", linetype = "Type de Stratégie"
+  ) +
+  
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    panel.grid.major = element_line(color = "#333333"),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "white"),
+    legend.position = "bottom",
+    legend.box = "vertical"
+  )
+```
+
+## Effectif des participants en jeu et statistiques de survie
+
+```{r}
+stats_survie_jeu <- df_jeu_complet %>%
+  group_by(Round = round_number, Threshold = threshold_value) %>%
+  summarise(
+    Total = n_distinct(group_uid),
+    Crashes = n_distinct(group_uid[statut_perso == "Crashes"]),
+    Survivants = Total - Crashes,
+    `Survie (%)` = round((Survivants / Total) * 100, 1),
+    .groups = "drop"
+  )
+
+# 2. On crée le tableau stylisé
+stats_survie_jeu %>%
+  kable(
+    format = "html", 
+    booktabs = TRUE, 
+    align = "c", 
+    caption = "Statistiques de Survie par Round et Seuil (Duo)"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"), 
+    full_width = FALSE, 
+    position = "center",
+    font_size = 20  
+  ) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#2c3e50") %>% 
+  column_spec(5, bold = TRUE, color = "green") 
+```
+
+```{r}
+plot_jeu_custom <- function(data, title_label) {
+  
+  # 1. Récupération de l'OS du Seuil 0 (La référence absolue sans crash)
+  df_theorie_s0 <- df_final_jeu %>%
+    filter(threshold_value == 0) %>%
+    group_by(instant) %>%
+    summarise(res_os_s0 = mean(ressource_os_jeu, na.rm = TRUE), .groups = "drop")
+
+  # 2. Préparation des données du groupe et de ses propres modèles (S450)
+  df_avg <- data %>%
+    group_by(instant, threshold_value) %>%
+    summarise(
+      res_moyenne = mean(ressource, na.rm = TRUE),
+      res_os    = mean(ressource_os_jeu, na.rm = TRUE),
+      res_ol    = mean(ressource_ol_jeu, na.rm = TRUE),
+      res_myope = mean(ressource_myope_jeu, na.rm = TRUE),
+      res_fb    = mean(ressource_fb_jeu, na.rm = TRUE),
+      .groups = "drop"
+    ) %>%
+    left_join(df_theorie_s0, by = "instant")
+
+  ggplot(df_avg, aes(x = instant)) +
+    
+    # --- RÉFÉRENCE "FANTÔME" SEUIL 0 ---
+    geom_line(aes(y = res_os_s0), color = "white", linetype = "dotted", linewidth = 0.5, alpha = 0.3) +
+    
+    # --- MODÈLES THÉORIQUES DU SEUIL ACTUEL (ex: S450) ---
+    # Myope (Gris clair)
+    geom_line(aes(y = res_myope), color = "#AAAAAA", linetype = "dotted", linewidth = 0.6, alpha = 0.5) +
+    # Feedback (Vert clair / Cyan)
+    geom_line(aes(y = res_fb), color = "#00CED1", linetype = "dotdash", linewidth = 0.6, alpha = 0.5) +
+    # Open Loop (Bleu acier)
+    geom_line(aes(y = res_ol), color = "#4682B4", linetype = "dashed", linewidth = 0.7, alpha = 0.7) +
+    # Optimum Social du Seuil (Ligne pleine Blanche)
+    geom_line(aes(y = res_os), color = "white", linetype = "solid", linewidth = 0.8, alpha = 0.8) +
+    
+    # --- DONNÉES RÉELLES (Ligne épaisse Verte pour S450) ---
+    geom_line(aes(y = res_moyenne, color = factor(threshold_value)), linewidth = 1.5) +
+    
+    # --- ANNOTATIONS ---
+    annotate("text", x = 280, y = 780, label = "OS (S0)", color = "white", size = 2.5, alpha = 0.3) +
+    annotate("text", x = 280, y = 710, label = "OS", color = "white", size = 3, fontface = "bold") +
+    annotate("text", x = 280, y = 470, label = "OL", color = "#4682B4", size = 3) +
+    annotate("text", x = 50,  y = 120, label = "Myope", color = "#AAAAAA", size = 2.5) +
+    annotate("text", x = 150, y = 300, label = "Feedback", color = "#00CED1", size = 2.5) +
+
+    facet_wrap(~threshold_value) +
+    scale_color_manual(values = c("0" = "#377EB8", "450" = "#4DAF4A", "650" = "#E41A1C")) +
+    
+    coord_cartesian(ylim = c(0, 800)) + 
+    labs(title = title_label, x = "Temps (s)", y = "Stock Moyen") +
+    theme_minimal() +
+    theme(
+      plot.background = element_rect(fill = "#1a1a1a", color = NA),
+      panel.background = element_rect(fill = "#1a1a1a", color = NA),
+      text = element_text(color = "white"),
+      panel.grid.major = element_line(color = "#333333", linewidth = 0.2),
+      panel.grid.minor = element_blank(),
+      axis.text = element_text(color = "white"),
+      strip.text = element_text(color = "white", face = "bold", size = 12),
+      legend.position = "none"
+    )
+}
+```
+
+## Graphique des courbes de ressources moyennes en fonction du seuil en jeu au round
+
+```{r}
+df_global_r1 <- df_final_jeu %>% filter(round_number == 1)
+df_surv_r1 <- df_final_jeu %>% filter(statut_perso == "Survivants" & round_number == 1)
+df_crash_r1 <- df_final_jeu %>% filter(statut_perso == "Crashes" & round_number == 1)
+
+df_global_r2 <- df_final_jeu %>% filter(round_number == 2)
+df_surv_r2 <- df_final_jeu %>% filter(statut_perso == "Survivants" & round_number == 2)
+df_crash_r2 <- df_final_jeu %>% filter(statut_perso == "Crashes" & round_number == 2)
+
+df_global_r3 <- df_final_jeu %>% filter(round_number == 3)
+df_surv_r3 <- df_final_jeu %>% filter(statut_perso == "Survivants" & round_number == 3)
+df_crash_r3 <- df_final_jeu %>% filter(statut_perso == "Crashes" & round_number == 3)
+
+# Plot global
+# On génère les deux plots en filtrant par seuil à l'intérieur de l'appel
+p1_game_global_0 <- plot_jeu_custom(df_global_r1 %>% filter(threshold_value == 0), "Global (450)")
+p1_game_global_450 <- plot_jeu_custom(df_global_r1 %>% filter(threshold_value == 450), "Global (450)")
+p1_game_global_650 <- plot_jeu_custom(df_global_r1 %>% filter(threshold_value == 650), "Global (650)")
+
+# On génère les deux plots en filtrant par seuil à l'intérieur de l'appel
+p2_game_global_0 <- plot_jeu_custom(df_global_r2 %>% filter(threshold_value == 0), "Global (450)")
+p2_game_global_450 <- plot_jeu_custom(df_global_r2 %>% filter(threshold_value == 450), "Global (450)")
+p2_game_global_650 <- plot_jeu_custom(df_global_r2 %>% filter(threshold_value == 650), "Global (650)")
+
+# On génère les deux plots en filtrant par seuil à l'intérieur de l'appel
+p3_game_global_0 <- plot_jeu_custom(df_global_r3 %>% filter(threshold_value == 0), "Global (450)")
+p3_game_global_450 <- plot_jeu_custom(df_global_r3 %>% filter(threshold_value == 450), "Global (450)")
+p3_game_global_650 <- plot_jeu_custom(df_global_r3 %>% filter(threshold_value == 650), "Global (650)")
+
+# Plot Survivants
+p1_game_surv_450 <- plot_jeu_custom(df_surv_r1 %>% filter(threshold_value == 450), "Survivants (450)")
+p1_game_surv_650 <- plot_jeu_custom(df_surv_r1 %>% filter(threshold_value == 650), "Survivants (650)")
+
+p2_game_surv_450 <- plot_jeu_custom(df_surv_r2 %>% filter(threshold_value == 450), "Survivants (450)")
+p2_game_surv_650 <- plot_jeu_custom(df_surv_r2 %>% filter(threshold_value == 650), "Survivants (650)")
+# On génère les deux plots en filtrant par seuil à l'intérieur de l'appel
+p3_game_surv_450 <- plot_jeu_custom(df_surv_r3 %>% filter(threshold_value == 450), "Survivants (450)")
+p3_game_surv_650 <- plot_jeu_custom(df_surv_r3 %>% filter(threshold_value == 650), "Survivants (650)")
+
+# Round 1
+p1_game_crash_450 <- plot_jeu_custom(df_crash_r1 %>% filter(threshold_value == 450), "Crashes (450)")
+p1_game_crash_650 <- plot_jeu_custom(df_crash_r1 %>% filter(threshold_value == 650), "Crashes (650)")
+
+#Round 2
+p2_game_crash_450 <- plot_jeu_custom(df_crash_r2 %>% filter(threshold_value == 450), "Crashes (450)")
+p2_game_crash_650 <- plot_jeu_custom(df_crash_r2 %>% filter(threshold_value == 650), "Crashes (650)")
+
+#Round 3
+p3_game_crash_450 <- plot_jeu_custom(df_crash_r3 %>% filter(threshold_value == 450), "Crashes (450)")
+p3_game_crash_650 <- plot_jeu_custom(df_crash_r3 %>% filter(threshold_value == 650), "Crashes (650)")
+```
+
+## Graphique de la Typologie des comportements en jeu au round 3
+
+```{r}
+(p3_game_global_0|p3_game_global_450|p3_game_global_650)
+```
+
+## Les survivants round 3
+
+```{r}
+(p3_game_surv_450|p3_game_surv_650)
+```
+
+## Les crashés round 3
+
+```{r}
+(p3_game_crash_450|p3_game_crash_650)
+```
+
+# II. ANALYSE DE LA VITESSE (SOLO VS DUO)
+
+## Tableau de la proportion de personnes survivantes et le temps moyen de crash
+
+```{r}
+# 1. Calcul du temps de survie par groupe
+df_survie_temps <- df_jeu_complet %>%
+  filter(round_number %in% c(1, 2, 3)) %>%
+  filter(threshold_value %in% c(450, 650)) %>%
+  group_by(group_uid, round_number, threshold_value) %>%
+  summarise(
+    # Instant du crash ou temps max si pas de crash
+    temps_survie = if(any(ressource <= threshold_value)) min(instant[ressource <= threshold_value]) else max(instant),
+    a_crashe = any(ressource <= threshold_value),
+    .groups = "drop"
+  )
+
+
+df_comparaison_kable <- df_survie_temps %>%
+  group_by(threshold_value, round_number) %>%
+  summarise(
+    Temps_Moyen_Survie = mean(temps_survie, na.rm = TRUE),
+    Nb_Crashs = sum(a_crashe, na.rm = TRUE),
+    N_Total = n(),
+    Taux_Survie = round((1 - (Nb_Crashs / N_Total)) * 100, 1),
+    .groups = "drop"
+  ) %>%
+  # Tri par Seuil puis par Round pour la lisibilité temporelle
+  arrange(threshold_value, round_number) %>%
+  mutate(Condition = paste0("Seuil ", threshold_value)) %>%
+  select(Condition, round_number, Temps_Moyen_Survie, Nb_Crashs, Taux_Survie) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 1)))
+
+# 2. Affichage Kable (Style sombre)
+kable(df_comparaison_kable, 
+      col.names = c("Condition", "Round", "Temps Moyen (s)", "Nb de Crashs", "Taux de Survie (%)"),
+      align = "clccc",
+      caption = "Analyse de la survie des groupes par Seuil et Round") %>%
+  kable_styling(full_width = TRUE, font_size = 18) %>%
+  column_spec(1:5, color = "white", background = "#1a1a1a") %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#333333") %>%
+  # Fusionne les cellules "Seuil X" pour éviter les répétitions
+  collapse_rows(columns = 1, valign = "middle") %>%
+  # Ligne de séparation entre les blocs de seuils
+  row_spec(c(3, 6), extra_css = "border-bottom: 2px solid #555555;")
+```
+
+## Temps de survies des crashs.
+
+```{r}
+#| label: tbl-temps-crash-stats
+
+df_stats_crash <- df_survie_temps %>%
+  filter(a_crashe == TRUE) %>%
+  group_by(threshold_value, round_number) %>%
+  summarise(
+    Moyenne_Crash = mean(temps_survie, na.rm = TRUE),
+    Mediane_Crash = median(temps_survie, na.rm = TRUE),
+    Ecart_Type_Crash = sd(temps_survie, na.rm = TRUE),
+    Nb_Observations = n(),
+    .groups = "drop"
+  ) %>%
+  arrange(threshold_value, round_number)
+
+# Affichage du tableau de synthèse
+kable(df_stats_crash, 
+      digits = 1,
+      col.names = c("Seuil", "Round", "Moyenne (s)", "Médiane (s)", "Écart-type", "N (Crashs)"),
+      align = "clcccc",
+      caption = "Statistiques descriptives du temps de crash (Groupes crashés uniquement)") %>%
+  kable_styling(full_width = TRUE, font_size = 18) %>%
+  column_spec(1:6, color = "white", background = "#1a1a1a") %>%
+  column_spec(3:4, bold = TRUE, background = "#2c3e50") %>% # Met en avant Moyenne et Médiane
+  row_spec(0, bold = TRUE, color = "white", background = "#333333") %>%
+  collapse_rows(columns = 1, valign = "middle")
+```
+
+# III. Calculs des gains moyens finaux
+
+## Quel groupe a reçu le plus de ressources à la fin ?
+
+```{r}
+#Gains moyens finaux par condition 
+# 1. Extraction des gains finaux par participant et par round
+gains_jeu_indiv <- df_jeu_complet %>%
+  filter(round_number %in% c(1, 2, 3)) %>%
+  mutate(part_payoff = as.numeric(as.character(part_payoff))) %>%
+  group_by(participant, round_number) %>%
+  arrange(instant, .by_group = TRUE) %>%
+  summarise(
+    threshold_value = first(threshold_value),
+    Gain_Final = last(part_payoff),
+    .groups = 'drop'
+  ) %>%
+  mutate(Condition = paste0("R", round_number, "_jeu"))
+
+
+# 3. Fusion pour le nouveau Boxplot
+df_plot_gains <- bind_rows(gains_jeu_indiv) %>%
+  mutate(Condition = factor(Condition, levels = c("R1_jeu", "R2_jeu", "R3_jeu")))
+
+tableau_gains_final_jeu <- df_plot_gains %>%
+  group_by(threshold_value, Condition) %>%
+  summarise(Gain_Moyen = mean(Gain_Final, na.rm = TRUE), .groups = 'drop') %>%
+  pivot_wider(names_from = Condition, values_from = Gain_Moyen) %>%
+  arrange(threshold_value)
+```
+
+Tableau montrant les gains moyens finaux en fonction du round et en fonction du seuil en jeu.
+
+```{r}
+# 1. Préparation des données (calcul de la moyenne par ligne)
+tableau_gains_kable <- tableau_gains_final_jeu %>%
+  rowwise() %>%
+  mutate(Moyenne_Totale = mean(c(R1_jeu, R2_jeu, R3_jeu), na.rm = TRUE)) %>%
+  ungroup() %>%
+  mutate(across(where(is.numeric), ~ round(.x, 1)))
+
+# 2. Rendu Kable
+tableau_gains_kable %>%
+  kable(
+    col.names = c("Seuil de Crash", "Round 1", "Round 2", "Round 3", "Moyenne Globale"),
+    align = "clccc",
+    caption = "Gains moyens finaux par participant en fonction du seuil et du round"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = TRUE,
+    font_size = 18
+  ) %>%
+  # Style sombre pour la cohérence avec tes autres tableaux
+  column_spec(1:5, color = "white", background = "#1a1a1a") %>%
+  # Mise en avant de la colonne "Moyenne Globale"
+  column_spec(5, bold = TRUE, background = "#2c3e50") %>% 
+  row_spec(0, bold = TRUE, color = "white", background = "#333333") %>%
+  # Ajout d'une ligne de séparation pour les seuils
+  row_spec(1:nrow(tableau_gains_kable), extra_css = "border-bottom: 1px solid #444444;")
+```
+
+## Graphique jeu
+
+```{r}
+# Graphique JEU : Évolution à travers les rounds
+ggplot(filter(df_plot_gains), 
+       aes(x = Condition, y = Gain_Final, fill = Condition)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = 1) +
+  # Points pour montrer la distribution réelle
+  geom_jitter(width = 0.2, alpha = 0.3, size = 0.5) +
+  facet_wrap(~threshold_value, labeller = label_both) +
+  scale_fill_manual(values = c("R1_jeu" = "#55A868", "R2_jeu" = "#C44E52", "R3_jeu" = "#8172B3")) +
+  theme_minimal() +
+  labs(
+    title = "Gains Finaux en Jeu : Apprentissage par Round",
+    subtitle = "Dispersion des gains nets par seuil (Rounds 1 à 3)",
+    x = "Round de Jeu",
+    y = "Gain Net"
+  ) +
+  theme(legend.position = "none")
+```
+
+## Comparaison des gains moyens en fonction des survivants et des crashés en jeu.
+
+```{r}
+# 1. Préparation des gains pour le groupe JEU
+gains_jeu_statut <- df_jeu_complet %>%
+  filter(round_number %in% c(1, 2, 3)) %>%
+  group_by(participant, round_number) %>%
+  mutate(
+    statut_calcule = if_else(any(ressource <= threshold_value & threshold_value > 0), 
+                             "Crashé", "Survivant"),
+    part_payoff = as.numeric(as.character(part_payoff))
+  ) %>%
+  filter(instant == max(instant)) %>%
+  summarise(
+    threshold_value = first(threshold_value),
+    Gain_Final = last(part_payoff),
+    statut = first(statut_calcule),
+    Condition = paste0("R", round_number, "_Jeu"),
+    .groups = 'drop'
+  )
+
+```
+
+Graphique de visualisation (Boxplot)
+
+```{r}
+# On s'assure que les noms et l'ordre sont parfaits
+gains_plot_data <- gains_jeu_statut %>%
+  mutate(
+    Condition = factor(Condition, levels = c("R1_Jeu", "R2_Jeu", "R3_Jeu")),
+    statut = factor(statut, levels = c("Survivant", "Crashé"))
+  )
+
+# --- LE GRAPHIQUE ÉPURÉ (SANS POINTS) ---
+ggplot(gains_plot_data, aes(x = statut, y = Gain_Final, fill = statut)) +
+  
+  # On garde uniquement le boxplot
+  # J'ai remis 'outlier.shape = 19' (par défaut) pour voir les vraies valeurs aberrantes 
+  # sans charger le graphique avec tous les points.
+  geom_boxplot(alpha = 0.7) + 
+  
+  # Facettage
+  facet_grid(threshold_value ~ Condition, scales = "free_y") +
+  
+  # Échelles et Couleurs
+  scale_fill_manual(values = c("Crashé" = "#C44E52", "Survivant" = "#55A868")) +
+  coord_cartesian(ylim = c(0, NA)) + 
+  
+  # Cosmétique
+  theme_minimal() +
+  labs(
+    title = "Comparaison des Gains Finaux : Survivants vs Crashés",
+    subtitle = "Analyse par Seuil et par Condition",
+    y = "Gain Cumulé Final",
+    x = ""
+  ) +
+  theme(
+    legend.position = "bottom",
+    strip.text = element_text(face = "bold", size = 10),
+    panel.grid.minor = element_blank() # Nettoie un peu le fond
+  )
+```
+
+# IV. MSD de la ressource.
+
+```{r}
+targets_os_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_jeu_0   = R_jeu_S0_os, 
+  )
+#
+targets_myope_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_jeu_0   = R_jeu_S0_my,
+  )
+#
+targets_fb_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_jeu_0   = R_jeu_S0_fb, 
+  )
+#
+targets_ol_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_jeu_0   = R_jeu_S0_ol, 
+    target_jeu_450 = R_jeu_S450_ol, 
+    target_jeu_650 = R_jeu_S650_ol,
+  )
+
+# --- CALCUL GLOBAL DES MSD PAR ROUND ---
+
+df_msd_tous_rounds <- df_jeu_complet %>%
+  # On prend les 3 rounds
+  filter(round_number %in% c(1, 2, 3)) %>%
+  # On groupe par Round EN PLUS des autres variables
+  group_by(group_uid, round_number, threshold_value, statut_perso) %>%
+  summarise(
+    # MSD Optimum Social
+    msd_res_os = mean(msd_ressource_os, na.rm = TRUE),
+    msd_ext_os = mean(msd_extraction_os, na.rm = TRUE),
+    
+    # MSD Myope
+    msd_res_myope = mean(msd_ressource_myope, na.rm = TRUE),
+    msd_ext_myope = mean(msd_extraction_myope, na.rm = TRUE),
+    
+    # MSD Open Loop
+    msd_res_ol = mean(msd_ressource_ol, na.rm = TRUE),
+    msd_ext_ol = mean(msd_extraction_ol, na.rm = TRUE),
+    
+    # MSD Feedback
+    msd_res_fb = mean(msd_ressource_fb, na.rm = TRUE),
+    msd_ext_fb = mean(msd_extraction_fb, na.rm = TRUE),
+    
+    .groups = "drop"
+  )
+
+```
+
+## Graph de l'évolution de la précision stratégique (Round 3)
+
+```{r}
+# On prépare la base et on nettoie les facteurs inutilisés
+df_plot_msd_r3_base <- df_msd_tous_rounds %>%
+  filter(round_number == 3) %>%
+  # On s'assure que statut_perso existe et est bien écrit
+  mutate(
+    statut_perso = as.character(statut_perso),
+    seuil_label = factor(paste0("Seuil ", threshold_value))
+  ) %>%
+  pivot_longer(
+    cols = c(msd_res_ol, msd_res_os, msd_res_myope, msd_res_fb),
+    names_to = "Modele",
+    values_to = "MSD_Valeur"
+  ) %>%
+  mutate(Modele = case_when(
+    Modele == "msd_res_ol" ~ "Open Loop",
+    Modele == "msd_res_os" ~ "Optimum Social",
+    Modele == "msd_res_myope" ~ "Myope",
+    Modele == "msd_res_fb" ~ "Feedback",
+    TRUE ~ Modele
+  ))
+ggplot(df_plot_msd_r3_base, aes(x = Modele, y = MSD_Valeur, fill = Modele)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.2, alpha = 0.3, color = "white", size = 0.8) +
+  facet_wrap(~seuil_label) +
+  labs(
+    title = "Précision Stratégique : Global (Round 3)",
+    subtitle = "Proximité aux modèles théoriques en situation de survie",
+    x = NULL, y = "MSD Ressource"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    axis.text = element_text(color = "white"),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(color = "white", face = "bold", size = 12),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "#333333")
+  ) +
+  scale_fill_brewer(palette = "Set2")
+```
+
+## Graph de l'évolution de la précision stratégique des survivants (Round 3)
+
+```{r}
+df_surv_r3 <- df_plot_msd_r3_base %>% filter(statut_perso == "Survivants")
+
+ggplot(df_surv_r3, aes(x = Modele, y = MSD_Valeur, fill = Modele)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.2, alpha = 0.3, color = "white", size = 0.8) +
+  facet_wrap(~seuil_label) +
+  labs(
+    title = "Précision Stratégique : Les Survivants (Round 3)",
+    subtitle = "Proximité aux modèles théoriques en situation de survie",
+    x = NULL, y = "MSD Ressource"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    axis.text = element_text(color = "white"),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(color = "#55A868", face = "bold", size = 12),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "#333333")
+  ) +
+  scale_fill_brewer(palette = "Set2")
+```
+
+## Graph de l'évolution de la précision stratégique des crashés (Round 3)
+
+```{r}
+#| label: graph-msd-r3-crashes
+
+df_plot_krashes_r3 <- df_plot_msd_r3_base %>% 
+  filter(statut_perso == "Crashes") %>% 
+  # CRUCIAL : On enlève les seuils vides (comme le Seuil 0)
+  filter(!is.na(MSD_Valeur)) %>%
+  droplevels() 
+
+  ggplot(df_plot_krashes_r3, aes(x = Modele, y = MSD_Valeur, fill = Modele)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.2, alpha = 0.3, color = "white", size = 0.8) +
+  facet_wrap(~seuil_label) +
+  labs(
+    title = "Précision Stratégique : Les Survivants (Round 3)",
+    subtitle = "Proximité aux modèles théoriques en situation de survie",
+    x = NULL, y = "MSD Ressource"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    axis.text = element_text(color = "white"),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(color = "red", face = "bold", size = 12),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "#333333")
+  ) +
+  scale_fill_brewer(palette = "Set2")
+```
+
+```{r}
+# 1. On réduit les 600 lignes de chaque groupe à une seule ligne de moyennes
+typo_comportements <- df_final_jeu %>%
+  filter(round_number %in% c(1, 2, 3)) %>% 
+  group_by(round_number, group_uid, threshold_value) %>% 
+  summarise(
+    msd_OS = mean(msd_ressource_os, na.rm = TRUE),    # Optimum Social
+    msd_OL = mean(msd_ressource_ol, na.rm = TRUE),    # Open Loop
+    msd_MY = mean(msd_ressource_myope, na.rm = TRUE), # Myope
+    msd_FB = mean(msd_ressource_fb, na.rm = TRUE),    # Feedback
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    # On compare les 4 modèles : le plus petit MSD gagne
+    Meilleur_Modele = case_when(
+      msd_OS <= msd_OL & msd_OS <= msd_MY & msd_OS <= msd_FB ~ "Optimum Social",
+      msd_OL <= msd_OS & msd_OL <= msd_MY & msd_OL <= msd_FB ~ "Open Loop",
+      msd_FB <= msd_OS & msd_FB <= msd_OL & msd_FB <= msd_MY ~ "Feedback",
+      msd_MY <= msd_OS & msd_MY <= msd_OL & msd_MY <= msd_FB ~ "Myope",
+      TRUE ~ "Indéterminé"
+    )
+  )
+typo_comportements <- typo_comportements %>%
+  mutate(
+    # On enlève le dernier caractère (le chiffre) pour retrouver l'ID d'origine
+    group_id_fixe = str_sub(group_uid, 1, -2),
+    # On s'assure que c'est un facteur pour le modèle
+    group_id_fixe = as.factor(group_id_fixe)
+  )
+```
+
+```{r}
+# Modèle MSD Open Loop avec l'ID corrigé
+mod_mixte_ol <- lmer(msd_OL ~ as.factor(threshold_value) + round_number + (1|group_id_fixe), 
+                     data = typo_comportements)
+```
+
+```{r}
+# 1. Nettoyage de l'ID groupe (si tes ID finissent par 1, 2, 3... pour les rounds)
+df_jeu_complet <- df_jeu_complet %>%
+  mutate(group_id_fixe = as.factor(str_sub(group_uid, 1, -2)))
+```
+
+```{r}
+# Modèle : La ressource dépend du seuil de crash et du numéro du round
+modele_ressource_mixte <- lmer(ressource ~ as.factor(threshold_value) + round_number + (1 | group_id_fixe), 
+                               data = df_jeu_complet)
+```
+
+## Tableau de probabilités de crash en fonction du round et du seuil avec un modèle logistique
+
+```{r}
+# 1. Préparation avec ID fixe (on enlève le round du UID pour identifier le groupe permanent)
+df_logit_jeu <- df_final_jeu %>%
+  filter(round_number %in% c(1, 2, 3)) %>%
+  group_by(round_number, group_uid, threshold_value) %>%
+  summarise(
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    crash = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    # On crée un ID qui ne change pas entre les rounds (ex: Session_G1)
+    # On enlève la partie centrale "_R1_", "_R2_", etc.
+    group_id_permanent = as.factor(str_replace(group_uid, "_R[1-3]_", "_")),
+    threshold_value = as.factor(threshold_value),
+    round_number = as.factor(round_number)
+  )
+
+# 2. Modèle Logistique MIXTE (glmer)
+# (1|group_id_permanent) capture l'hétérogénéité entre les groupes
+modele_crash_mixte <- glmer(crash ~ threshold_value + round_number + (1|group_id_permanent), 
+                            data = df_logit_jeu, 
+                            family = binomial)
+
+# 3. Prédiction des probabilités
+nouveaux_points <- expand.grid(
+  threshold_value = levels(df_logit_jeu$threshold_value),
+  round_number = levels(df_logit_jeu$round_number)
+)
+
+# Pour les prédictions mixtes, on ignore l'effet aléatoire pour avoir la proba "moyenne"
+nouveaux_points$prob_crash <- predict(modele_crash_mixte, nouveaux_points, 
+                                      re.form = NA, type = "response")
+
+# 4. Mise en forme du tableau (ton code reste le même ici)
+tableau_final <- nouveaux_points %>%
+  mutate(prob_crash = round(prob_crash * 100, 1)) %>%
+  pivot_wider(names_from = round_number, values_from = prob_crash, names_prefix = "Round ")
+
+kable(tableau_final, 
+      align = "c",
+      col.names = c("Seuil", "Round 1 (%)", "Round 2 (%)", "Round 3 (%)"),
+      caption = "Probabilités de crash prédites par modèle logistique mixte (Prise en compte de la dépendance des groupes)") %>%
+  kable_styling(full_width = TRUE, bootstrap_options = "striped") %>%
+  row_spec(0, bold = TRUE, background = "#333333", color = "white") %>%
+  column_spec(1, bold = TRUE) %>%
+  column_spec(2:4, background = "#1a1a1a", color = "white")
+```
+
+## Tableau de probabilités de crash (Genre & Patience)
+
+```{r}
+# 1. Préparation des données
+df_logit_jeu_v2 <- df_jeu_complet %>%
+  group_by(round_number, group_uid, threshold_value, gender, patience) %>%
+  summarise(
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    crash = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    # Création de l'ID groupe stable (ignore le numéro de round)
+    group_id_permanent = as.factor(str_replace(group_uid, "_R3_", "_")),
+    threshold_value = as.factor(threshold_value),
+    gender = as.factor(gender),
+    patience = as.factor(patience)
+  )
+
+# 2. Modèle Logistique Mixte (glmer)
+modele_crash_mixte <- glmer(crash ~ threshold_value + gender + patience + (1|group_id_permanent), 
+                            data = df_logit_jeu_v2, 
+                            family = binomial)
+
+# 3. Grille de prédiction
+nouveaux_points <- expand.grid(
+  threshold_value = c("450", "650"),
+  gender = levels(df_logit_jeu_v2$gender),
+  patience = levels(df_logit_jeu_v2$patience)
+)
+
+# re.form = NA est crucial : on prédit pour un groupe "moyen" (effet fixe uniquement)
+nouveaux_points$prob_crash <- predict(modele_crash_mixte, nouveaux_points, 
+                                      re.form = NA, type = "response")
+
+# 1. Préparation pour le graphique
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    # Conversion en numérique pour l'axe X (évite l'effet "escalier" saccadé)
+    Patience_num = as.numeric(as.character(patience)),
+    # Traduction du code binaire en étiquettes textuelles
+    gender_plot = case_when(
+      gender == 1 ~ "Homme",
+      gender == 0 ~ "Femme",
+      TRUE ~ as.character(gender)
+    )
+  ) 
+
+# 2. Création du graphique avec ggplot2
+ggplot(nouveaux_points, aes(x = Patience_num, y = prob_crash, color = gender_plot, group = gender_plot)) +
+  # Points et lignes de prédiction
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  
+  # Séparation par seuil
+  facet_wrap(~paste("Seuil", threshold_value)) +
+  
+  # Échelles et Couleurs (Désormais bien synchronisées)
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  scale_color_manual(
+    values = c("Homme" = "#377EB8", "Femme" = "#E41A1C")
+  ) +
+  
+  # Labels
+  labs(
+    title = "Impact du niveau de patience sur la probabilité de crash",
+    subtitle = "Prédictions issues du modèle logistique mixte (glmer)",
+    x = "Niveau de patience (Auto-déclaré)",
+    y = "Probabilité de Crash prédite",
+    color = "Genre"
+  ) +
+  
+  # Design sombre
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    panel.grid.major = element_line(color = "#333333"),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "white"),
+    strip.text = element_text(color = "white", face = "bold", size = 12),
+    legend.position = "bottom"
+  )
+```
+
+## Tableau de probabilités de crash (Genre & Aversion au risque)
+
+```{r}
+# 1. Préparation des données
+df_logit_jeu_v3 <- df_jeu_complet %>%
+  group_by(round_number, group_uid, threshold_value, gender, RISK_general) %>%
+  summarise(
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    crash = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    # Création de l'ID groupe stable (ignore le numéro de round)
+    group_id_permanent = as.factor(str_replace(group_uid, "_R[1-3]_", "_")),
+    threshold_value = as.factor(threshold_value),
+    gender = as.factor(gender),
+    RISK_general = as.factor(RISK_general)
+  )
+
+# 2. Modèle Logistique Mixte (glmer)
+modele_crash_mixte <- glmer(crash ~ threshold_value + gender + RISK_general + (1|group_id_permanent), 
+                            data = df_logit_jeu_v3, 
+                            family = binomial)
+
+# 3. Grille de prédiction
+nouveaux_points <- expand.grid(
+  threshold_value = c("450", "650"),
+  gender = levels(df_logit_jeu_v3$gender),
+  RISK_general = levels(df_logit_jeu_v3$RISK_general)
+)
+
+# re.form = NA est crucial : on prédit pour un groupe "moyen" (effet fixe uniquement)
+nouveaux_points$prob_crash <- predict(modele_crash_mixte, nouveaux_points, 
+                                      re.form = NA, type = "response")
+
+# 1. Préparation pour le graphique
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    RISK_num = as.numeric(as.character(RISK_general)),
+    # FORCE le renommage pour correspondre exactement au scale_color_manual
+    # On gère les cas courants (Male/Femelle ou Homme/Femme)
+    gender_plot = case_when(
+      gender == 1 ~ "Homme",
+      gender == 0 ~ "Femme",
+      TRUE ~ as.character(gender)
+    )
+  )
+
+# 2. Création du graphique
+ggplot(nouveaux_points, aes(x = RISK_num, y = prob_crash, color = gender_plot, group = gender_plot)) +
+  geom_line(linewidth = 1.2) +
+  geom_point(size = 3) +
+  facet_wrap(~paste("Seuil", threshold_value)) +
+  
+  # L'astuce est ici : les noms dans 'values' doivent être identiques à 'gender_plot'
+  scale_color_manual(
+    values = c("Homme" = "#377EB8", "Femme" = "#E41A1C")
+  ) +
+  
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  labs(
+    title = "Impact de l'aversion au risque sur la probabilité de crash",
+    subtitle = "Prédictions issues du modèle logistique mixte (glmer)",
+    x = "Niveau de risque déclaré (RISK_general)",
+    y = "Probabilité de Crash prédite",
+    color = "Genre"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    panel.grid.major = element_line(color = "#333333"),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "white"),
+    strip.text = element_text(color = "white", face = "bold", size = 12),
+    legend.position = "bottom"
+  )
+```
+
+## Prédiction avec aversion au risque mesurée et au genre
+
+```{r}
+#| label: tab-prediction-risk-bret-verif
+
+# 1. Préparation des données (Condition JEU)
+df_jeu_logit_bret <- df_jeu_complet %>%
+  group_by(participant, threshold_value, BRET_boxes_collected, gender) %>%
+  summarise(
+    # On définit le crash : 1 si la ressource a touché le seuil à un moment donné
+    crash = if_else(any(ressource <= threshold_value) & first(threshold_value) > 0, 1, 0),
+    .groups = 'drop'
+  ) %>%
+  # On enlève les seuils 0 car le crash y est impossible (ça aplatit les pentes)
+  filter(as.numeric(as.character(threshold_value)) > 0) %>%
+  mutate(
+    threshold_value = as.factor(threshold_value),
+    gender = as.factor(gender)
+  )
+
+# --- VERIFICATION RAPIDE DANS LA CONSOLE ---
+cat("Corrélation entre BRET et Crash :", cor(df_jeu_logit_bret$BRET_boxes_collected, df_jeu_logit_bret$crash), "\n")
+# Si ce chiffre est positif, la courbe DOIT monter.
+
+# 2. Modèle logistique
+modele_bret_jeu <- glm(crash ~ threshold_value + BRET_boxes_collected + gender, 
+                       data = df_jeu_logit_bret, 
+                       family = binomial)
+
+# 3. Grille de prédiction
+nouveaux_points <- expand.grid(
+  threshold_value = levels(df_jeu_logit_bret$threshold_value),
+  BRET_boxes_collected = seq(0, 100, length.out = 100),
+  gender = levels(df_jeu_logit_bret$gender)
+)
+
+nouveaux_points$prob_crash <- predict(modele_bret_jeu, nouveaux_points, type = "response")
+
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    gender_plot = case_when(
+      gender == 1 ~ "Homme",
+      gender == 0 ~ "Femme",
+      TRUE ~ as.character(gender)
+    )
+  )
+
+# 4. Graphique
+ggplot(nouveaux_points, aes(x = BRET_boxes_collected, y = prob_crash, color = gender_plot)) +
+  geom_line(linewidth = 1.2) +
+  facet_wrap(~paste("Seuil", threshold_value)) +
+  scale_color_manual(values = c("Homme" = "#377EB8", "Femme" = "#E41A1C")) +
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  labs(
+    title = "Impact de la prise de risque (BRET) sur le crash",
+    x = "Nombre de boîtes collectées (BRET)",
+    y = "Probabilité de Crash prédite",
+    color = "Genre"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    panel.grid.major = element_line(color = "#333333"),
+    axis.text = element_text(color = "white"),
+    strip.text = element_text(color = "white", face = "bold"),
+    legend.position = "bottom"
+  )
+```
+## Impact de l'extraction Open Loop sur la probabilité de Crash
+
+```{r}
+# Préparation des données Jeu
+df_mixte_open_loop <- df_jeu_complet %>%
+  # On filtre pour garder uniquement les situations avec seuil (450, 650)
+  # Et on cible le round correspondant à l'Open Loop (Vérifie si c'est bien le 3)
+  filter(threshold_value > 0, round_number == 3) %>% 
+  group_by(group_id_fixe) %>% 
+  summarise(
+    # 1 si le groupe a touché le seuil à un moment du round, 0 sinon
+    crash = if_else(any(ressource <= threshold_value, na.rm = TRUE), 1, 0),
+    # La variable d'intérêt : l'extraction théorique Open Loop
+    ext_open_loop = mean(extraction_ol_jeu, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  # Sécurité : on enlève les groupes où la donnée théorique est manquante
+  filter(!is.na(ext_open_loop))
+
+
+# Modèle logistique simple sur le crash
+modele_ol_crash <- glm(
+  crash ~ ext_open_loop, 
+  data = df_mixte_open_loop, 
+  family = binomial
+)
+
+# Extraction des coefficients pour stargazer (méthode manuelle sécurisée)
+coef_ol <- coef(modele_ol_crash)
+se_ol <- sqrt(diag(vcov(modele_ol_crash)))
+
+# Affichage des résultats
+stargazer(modele_ol_crash, 
+          type = "text", 
+          title = "Impact de l'extraction Open Loop sur la probabilité de Crash",
+          coef = list(coef_ol),
+          se = list(se_ol),
+          family = TRUE,
+          star.cutoffs = c(0.05, 0.01, 0.001),
+          report = "vcs*",
+          dep.var.labels = "Crash du Groupe (Open Loop)",
+          covariate.labels = "Extraction Théorique OL",
+          omit.table.layout = "n")
+```
+
+<!-- L'analyse par régression logistique révèle que l'extraction théorique d'équilibre (Open Loop) exerce une influence négative et hautement significative ($p < 0.01$). -->
+
+##  Nombre de crashs par personnes.
+
+```{r}
+#| label: calcul-total-crash-individuel-avec-zero
+
+# 1. Crashs Solo (R2)
+crash_control <- df_control_complet %>%
+  filter(round_number == 2) %>%
+  group_by(participant_unique) %>%
+  summarise(
+    crash_R2_solo = if_else(any(statut_perso == "Crashes"), 1, 0),
+    .groups = "drop"
+  )
+
+# 2. Crashs Jeu (R1, R2, R3)
+crash_jeu <- df_jeu_complet %>%
+  group_by(participant_unique, round_number) %>%
+  summarise(is_crash = if_else(any(statut_perso == "Crashes"), 1, 0), .groups = "drop") %>%
+  pivot_wider(
+    names_from = round_number, 
+    values_from = is_crash, 
+    names_prefix = "crash_R",
+    values_fill = 0 
+  )
+
+# 3. Fusion et calcul du score total (0 à 4)
+df_total_crashes <- full_join(crash_control, crash_jeu, by = "participant_unique") %>%
+  mutate(across(everything(), ~replace_na(.x, 0))) %>%
+  mutate(
+    nb_crashes_total = crash_R2_solo + crash_R1 + crash_R2 + crash_R3
+  )
+
+# --- CHANGEMENT ICI : On garde TOUT LE MONDE ---
+n_total_participants <- nrow(df_total_crashes)
+
+# --- 4. GRAPHIQUE AVEC COLONNE 0 ---
+ggplot(df_total_crashes, aes(x = factor(nb_crashes_total), fill = factor(nb_crashes_total))) +
+  geom_bar(alpha = 0.85, color = "white", width = 0.7) +
+  
+  # Affichage du nombre exact au-dessus de chaque barre
+  stat_count(geom = "text", aes(label = after_stat(count)), 
+             vjust = -0.5, color = "white", fontface = "bold", size = 5) +
+  
+  # ON FORCE L'AXE DE 0 A 4
+  scale_x_discrete(limits = c("0", "1", "2", "3", "4")) +
+  
+  # Palette séquentielle (du jaune/orange pour le 0 vers le rouge pour le 4)
+  scale_fill_brewer(palette = "YlOrRd", drop = FALSE) +
+  
+  labs(
+    title = "Distribution du nombre de crashs par participant",
+    subtitle = paste0("Profil de résilience sur l'ensemble des ", n_total_participants, " participants"),
+    x = "Nombre de rounds conclus par un crash",
+    y = "Nombre de participants"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white", size = 14),
+    axis.text = element_text(color = "white"),
+    panel.grid.major.x = element_blank(),
+    panel.grid.major.y = element_line(color = "#333333"),
+    panel.grid.minor = element_blank(),
+    legend.position = "none"
+  )
+```
+
+## Qui a eu une ressource au dessus de 1100 ?
+
+```{r}
+# ==============================================================================
+# CALCUL DES PARTICIPANTS AYANT ATTEINT > 1100 À UN MOMENT DONNÉ (PICS)
+# ==============================================================================
+
+# --- 1. COMPTAGE SOLO (Round 2 Control) ---
+# On cherche les participants uniques qui ont touché les 1100 en cours de R2 Solo
+participants_solo_pic <- df_control_complet %>%
+  filter(round_number == 2 & ressource > 1100) %>%
+  distinct(participant_unique)
+
+compte_solo_pic <- nrow(participants_solo_pic)
+
+
+# --- 2. COMPTAGE JEU (Rounds 1, 2, 3 Duo) ---
+# Structure de base pour garantir la présence des rounds, même à 0
+tous_les_rounds <- data.frame(round_number = c(1, 2, 3))
+
+# On cherche les groupes uniques ayant franchi les 1100 par round
+groupes_jeu_pic <- df_jeu_complet %>%
+  filter(ressource > 1100) %>%
+  group_by(round_number) %>%
+  summarise(Nb_Groupes = n_distinct(group_uid), .groups = "drop")
+
+# Fusion pour sécuriser et multiplication par 2 pour avoir les participants
+compte_jeu_pic_final <- tous_les_rounds %>%
+  left_join(groupes_jeu_pic, by = "round_number") %>%
+  mutate(
+    Nb_Groupes = replace_na(Nb_Groupes, 0),
+    Nb_Participants = Nb_Groupes * 2 # 2 joueurs par groupe impactés
+  )
+
+
+# --- 3. CRÉATION DU TABLEAU RÉCAPITULATIF DES PICS ---
+tableau_pics_ressource <- data.frame(
+  Condition = c("Round 2 - Control (Solo)", 
+                "Round 1 - Jeu (Duo)", 
+                "Round 2 - Jeu (Duo)", 
+                "Round 3 - Jeu (Duo)"),
+  Participants_atteint_1100 = c(
+    compte_solo_pic,
+    compte_jeu_pic_final$Nb_Participants[compte_jeu_pic_final$round_number == 1],
+    compte_jeu_pic_final$Nb_Participants[compte_jeu_pic_final$round_number == 2],
+    compte_jeu_pic_final$Nb_Participants[compte_jeu_pic_final$round_number == 3]
+  )
+)
+
+##
+
+kable(
+  tableau_pics_ressource, 
+  format = "html", # "html" ou "latex" selon ton format de sortie (HTML offre plus de styles)
+  col.names = c("Configuration du Round", "Nombre de participants (Pic > 1100)"),
+  align = c("l", "c"),
+  caption = "Nombre de participants ayant atteint une ressource supérieure à 1100 à un moment donné du round"
+) %>%
+  # Applique le style de base bootstrap (propre et moderne)
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed", "responsive"),
+    full_width = FALSE,
+    position = "center",
+    font_size = 14
+  ) %>%
+  # Met en valeur la ligne d'en-tête (couleur sombre, texte blanc)
+  row_spec(0, bold = TRUE, color = "white", background = "#2c3e50") 
+ 
+```
+
+

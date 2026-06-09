@@ -1,0 +1,3304 @@
+---
+title: "Gestion d'une Ressource Commune"
+subtitle: "Impact des Seuils et de l'Interaction Sociale"
+author: "Dimitri, Marc, Katrin & Marion"
+date: today
+format:
+  html:
+    theme: league
+    embed-resources: true
+    toc: true
+    toc-title: "Sommaire"
+    code-fold: true          # <--- LE BOUTON POUR DEPLIER LE CODE EST ICI
+    code-summary: "Voir le code"
+    include-in-header:
+      text: |
+        <style>
+          body {
+            max-width: 1100px;
+            margin: auto;
+            padding: 40px 20px;
+          }
+          h1, h2, h3 {
+            margin-top: 1.5em;
+          }
+          .subtitle {
+            color: #268bd2 !important;
+            font-size: 1.5em;
+            margin-bottom: 2em;
+          }
+          /* Style pour le bouton "Voir le code" pour qu'il s'intègre bien au thème league */
+          details summary {
+            color: #268bd2;
+            cursor: pointer;
+            font-weight: bold;
+            margin-bottom: 10px;
+          }
+          /* Style élégant pour tes tableaux */
+          table {
+            font-size: 0.9em !important;
+            background-color: rgba(255, 255, 255, 0.95) !important;
+            color: #1e293b !important;
+            border-radius: 8px;
+            padding: 15px;
+            margin: 30px auto !important;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+          }
+          table th {
+            background-color: #e2e8f0 !important;
+            color: #0f172a !important;
+            font-weight: bold;
+          }
+          table td {
+            color: #334155 !important;
+          }
+        </style>
+---
+
+```{r}
+library(lme4)
+library(webshot2)
+library(lmerTest)
+library(Hmisc)
+library(readr)
+library(tidyverse)
+library(dplyr)
+library(broom)
+library(ggplot2)
+library(ggExtra)
+library(maps)
+library(RColorBrewer)
+library(stargazer)
+library(patchwork)
+library(stargazer)
+library(ggstatsplot)
+library(knitr)
+library(kableExtra)
+library(here)
+library(yaml)
+library(modelsummary)
+library(logistf)
+```
+
+```{r}
+# Chargement des bases de données
+# 1. Définition du chemin et lecture du fichier
+path_control <- here("Base de données csv", "data_control_seuil.csv")
+
+df_control <- read.csv2(path_control, sep = ";", stringsAsFactors = FALSE) %>%
+  # Conversion automatique des colonnes entièrement numériques
+  mutate(across(where(~ !any(is.na(as.numeric(.)))), ~ as.numeric(.))) %>%
+  
+  # CORRECTION : Suppression du "no" parasite et finalisation des conversions
+  mutate(
+    instant         = as.numeric(instant),
+    threshold_value = as.numeric(threshold_value),
+    participant     = paste0(session, "_P", participant)
+  )
+
+# --- 2. DÉTECTION DU STATUT ---
+df_control <- df_control %>%
+  group_by(participant, round_number) %>%
+  
+  mutate(statut_perso = if_else(any(ressource <= threshold_value, na.rm = TRUE), 
+                                "Depleting" , "Non-depleting")) %>%
+  ungroup()
+
+# --- 1. CHARGEMENT ---
+
+path_trajectoires <- here("Base de données csv", "Trajectoires_Modele.csv")
+
+df_trajectoires_raw <- read.csv2(path_trajectoires, sep = ";", stringsAsFactors = FALSE) %>%
+  mutate(across(everything(), ~as.numeric(as.character(.))))
+
+# --- 2. SÉLECTION ET NETTOYAGE DES COLONNES THÉORIQUES ---
+df_theo_colonnes <- df_trajectoires_raw %>%
+  select(instant, starts_with("R_co"), starts_with("Ex_co"))
+
+# --- 3. PRÉPARATION DU DF_CONTROL_COMPLET ---
+df_control_complet <- df_control %>%
+  mutate(across(c(round_number, threshold_value, instant, ressource, extraction), as.numeric)) %>%
+  mutate(participant = paste0(session, "_P", participant)) %>%
+  
+  # Détection du depleting individuel
+  group_by(participant, round_number) %>%
+  mutate(statut_perso = if_else(any(ressource <= threshold_value, na.rm = TRUE), "Depleting", "Non-depleting")) %>%
+  ungroup()
+
+# --- 4. JOINTURE (Chaque R_co et E_co devient une colonne du DF) ---
+df_control_complet <- df_control_complet %>%
+  left_join(df_theo_colonnes, by = "instant")
+
+
+
+# --- CALCUL DES MSD SPÉCIFIQUES (VERSION CORRIGÉE) ---
+
+df_control_complet <- df_control_complet %>%
+  mutate(
+    #  Ressource Optimal
+    ressource_optimal_control = case_when(
+      threshold_value == 0   ~ R_co_S0_optimum,
+      threshold_value == 450 ~ R_co_S450_optimum,
+      threshold_value == 650 ~ R_co_S650_optimum,
+      TRUE ~ NA_real_
+    ),
+    #Extraction optimal
+    extraction_optimal_control = case_when(
+      threshold_value == 0 ~ Ex_co_S0_optimum,
+      threshold_value == 450 ~ Ex_co_S450_optimum,
+      threshold_value == 650 ~ Ex_co_S650_optimum,
+      TRUE ~ NA_real_ 
+    ),
+    
+    #  Ressource MYOPE
+    ressource_myope_control = case_when(
+      threshold_value == 0   ~ R_co_S0_myope,
+      threshold_value == 450 ~ R_co_S450_myope,
+      threshold_value == 650 ~ R_co_S650_myope,
+      TRUE ~ NA_real_
+    ),
+     # Extraction Myope
+    extraction_myope_control = case_when(
+     threshold_value == 0 ~ Ex_co_S0_myope,
+     threshold_value == 450 ~ Ex_co_S450_myope,
+     threshold_value == 650 ~ Ex_co_S650_myope,
+     TRUE ~ NA_real_
+    )
+  ) %>%
+  # 4. Calcul des écarts
+  mutate(
+    msd_ressource_optimal = (ressource - ressource_optimal_control)^2,
+    msd_extraction_optimal = (extraction - extraction_optimal_control)^2,
+    msd_ressource_myope = (ressource - ressource_myope_control)^2,
+    msd_extraction_myope = (extraction - extraction_myope_control)^2
+  )
+```
+
+# Partie 1 : Analyse de la partie control.
+
+## Graphiques courbes en control
+
+```{r}
+# 1. Préparation des données avec les 6 modèles
+df_res_plot_control <- df_trajectoires_raw %>%
+  select(
+    t = instant, 
+    # Courbes optimal
+    `Optimal (Th0)`   = R_co_S0_optimum, 
+    `Optimal (Th450)` = R_co_S450_optimum, 
+    `Optimal (Th650)` = R_co_S650_optimum,
+    # Courbes Myope
+    `Myopic (Th0)`     = R_co_S0_myope,
+    `Myopic (Th450)`   = R_co_S450_myope,
+    `Myopic (Th650)`   = R_co_S650_myope
+  )
+
+# 2. Le Graphique optimisé pour fond blanc
+df_res_plot_control %>%
+  pivot_longer(-t, names_to = "Modele", values_to = "Stock") %>%
+  mutate(
+    # Extraction propre de la stratégie (optimal vs Myopic)
+    Strategie = if_else(grepl("Optimal", Modele), "Optimal", "Myopic"),
+    # Extraction propre du seuil pour gérer le type de trait
+    Seuil = case_when(
+      grepl("Th0", Modele)   ~ "Threshold 0",
+      grepl("Th450", Modele) ~ "Threshold 450",
+      grepl("Th650", Modele) ~ "Threshold 650"
+    )
+  ) %>%
+  
+  # CORRECTION : Couleur = Stratégie, Type de trait = Seuil
+  ggplot(aes(x = t, y = Stock, color = Strategie, linetype = Seuil)) +
+  
+  # Lignes de seuils horizontales (grises pour être visibles sur fond blanc)
+  geom_hline(yintercept = 450, linetype = "dashed", color = "gray60", alpha = 0.5) +
+  geom_hline(yintercept = 650, linetype = "dashed", color = "gray60", alpha = 0.5) +
+  
+  geom_line(linewidth = 1.2) +
+  
+  # Couleurs par stratégie : Bleu pour l'optimal, Rouge pour le myope
+  scale_color_manual(values = c(
+    "Optimal" = "#377EB8", 
+    "Myopic" = "#E41A1C"
+  )) +
+  
+  # Type de trait par Seuil : Plein (solid), Tiret (dashed), Pointillé (dotted)
+  scale_linetype_manual(values = c(
+    "Threshold 0"   = "solid", 
+    "Threshold 450" = "dashed", 
+    "Threshold 650" = "dotted"
+  )) +
+  
+  labs(
+    title = "Theoritical trajectories",
+    x = "Instant", 
+    y = "Stock",
+    color = "", 
+    linetype = ""
+  ) +
+  
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "#1e293b", size = 12),
+    plot.title = element_text(face = "bold", size = 14, hjust = 0.5),
+    panel.grid.major = element_line(color = "#e2e8f0"), # Quadrillage gris clair très propre
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "#475569"), # Axes gris foncé bien lisibles
+    axis.line = element_line(color = "#cbd5e1"),
+    legend.position = "bottom",
+    legend.box = "horizontal"
+  )
+```
+
+## Effectif des participants en control et statistiques de survie
+
+Depleting = tous les individus ou groupes, dépassant le seuil entre 0 et 300. Un survivant est celui n'ayant jamais dépassé ce seuil entre 0 et 300.
+
+```{r}
+
+# 1. TON CODE DE CALCUL DU TEMPS DE SURVIE
+
+df_survie_temps <- df_control_complet %>%
+  filter(threshold_value %in% c(450, 650),
+         round_number == 2) %>%
+  group_by(participant, round_number, threshold_value) %>%
+  summarise(
+    # Instant du depleting ou temps max (600s) si survie
+    temps_survie = if(any(ressource <= threshold_value)) min(instant[ressource <= threshold_value]) else max(instant),
+    a_depleting = any(ressource <= threshold_value),
+    .groups = "drop"
+  )
+
+# Extraction de la moyenne parmi les depleting uniquement (ton code)
+df_stats_depleting <- df_survie_temps %>%
+  filter(a_depleting == TRUE) %>%
+  group_by(threshold_value, round_number) %>%
+  summarise(
+    Moyenne_Depleting = mean(temps_survie, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+
+
+# 2. PRÉPARATION DU TABLEAU RECAPITULATIF
+
+stats_survie_control <- df_control_complet %>%
+  filter(round_number == 2) %>%
+  group_by(Round = round_number, Threshold = threshold_value) %>%
+  summarise(
+    N = n_distinct(participant),
+    
+    # Nouvelle terminologie : Depleting (anciennement Depleting/Depleting)
+    Depleting = n_distinct(participant[statut_perso == "Depleting"]),
+    
+    # Nouvelle terminologie : Non-depleting (anciennement Non-depleting)
+    `Non-depleting` = N - Depleting,
+    
+    `Non-depleting (%)` = round((`Non-depleting` / N) * 100, 1),
+    .groups = "drop"
+  ) %>%
+  
+  # AJOUT : On va chercher la "Moyenne_Depleting" calculée plus haut avec ton code
+  left_join(
+    df_stats_depleting, 
+    by = c("Threshold" = "threshold_value", "Round" = "round_number")
+  ) %>%
+  
+  # On renomme proprement la colonne pour le tableau final
+  rename(`Mean Depletion Time (s)` = Moyenne_Depleting) %>%
+  
+  # Gestion propre du Seuil 0 (qui n'a pas de depleting, donc pas de moyenne)
+  mutate(`Mean Depletion Time (s)` = round(`Mean Depletion Time (s)`, 1),
+         `Mean Depletion Time (s)` = if_else(is.na(`Mean Depletion Time (s)`), 0, `Mean Depletion Time (s)`))
+
+
+# 3. CRÉATION DU TABLEAU STYLISÉ HTML
+
+stats_survie_control %>%
+  kable(
+    format = "html", 
+    booktabs = TRUE, 
+    align = "c", 
+    caption = "Resource depletion and depleting timing statistics (Control)"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"), 
+    full_width = FALSE, 
+    position = "center",
+    font_size = 20  
+  ) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#2c3e50") %>% 
+  column_spec(4, bold = TRUE, color = "red") %>%
+  column_spec(5, bold = TRUE, color = "green") %>% # Pourcentage non-depleting
+  column_spec(6, bold = TRUE, color = "green")   # Temps de depleting moyen issu de ton code
+```
+
+```{r}
+plot_control_final <- function(data, title_label, split_profiles = FALSE) {
+  # Vérification de la colonne théorique
+  if (!"ressource_optimal_control" %in% colnames(data)) {
+    stop("La colonne 'ressource_optimal_control' est manquante.")
+  }
+  
+  if (split_profiles) {
+    # --- MODE PAR PROFILS (Depleting vs Non-depleting) ---
+    # On filtre les seuils contraints
+    df_plot <- data %>%
+      filter(threshold_value %in% c(450, 650)) %>%
+      mutate(
+        Trajectory_Type = if_else(statut_perso == "Non-depleting", 
+                                  "Experimental: Non-depleting", 
+                                  "Experimental: Depleting")
+      ) %>%
+      group_by(instant, threshold_value, Trajectory_Type) %>%
+      summarise(
+        res_moyenne = mean(ressource, na.rm = TRUE),
+        res_opt     = first(ressource_optimal_control),
+        res_myope   = first(ressource_myope_control),
+        .groups = "drop"
+      )
+    
+    # Types de traits pour le mode séparé
+    lt_values <- c(
+      "Myopic Model"                = "dotted", 
+      "Optimal Model"               = "dashed", 
+      "Experimental: Non-depleting" = "solid",
+      "Experimental: Depleting"     = "longdash"
+    )
+    
+  } else {
+    # --- MODE GLOBAL (Tous les participants ensemble) ---
+    df_plot <- data %>%
+      mutate(Trajectory_Type = "Experimental Global Mean") %>%
+      group_by(instant, threshold_value, Trajectory_Type) %>%
+      summarise(
+        res_moyenne = mean(ressource, na.rm = TRUE),
+        res_opt     = first(ressource_optimal_control),
+        res_myope   = first(ressource_myope_control),
+        .groups = "drop"
+      )
+    
+    # Types de traits pour le mode global
+    lt_values <- c(
+      "Myopic Model"             = "dotted", 
+      "Optimal Model"            = "dashed", 
+      "Experimental Global Mean" = "solid"
+    )
+  }
+  
+  # --- LE GRAPHIQUE GÉNERIQUE ---
+  ggplot(df_plot, aes(x = instant)) +
+    
+    # 1. Modèle MYOPE (Gris/Noir)
+    geom_line(aes(y = res_myope, linetype = "Myopic Model"), color = "black", linewidth = 0.9, alpha = 0.8) +
+    
+    # 2. Modèle optimal (Bleu)
+    geom_line(aes(y = res_opt, linetype = "Optimal Model"), color = "purple", linewidth = 1, alpha = 0.9) +
+    
+    # 3. Données Expérimentales (S'adaptent selon le mode choisi)
+    geom_line(aes(y = res_moyenne, linetype = Trajectory_Type, color = factor(threshold_value)), linewidth = 1.4) +
+    
+    # Application dynamique de la légende des traits
+    scale_linetype_manual(values = lt_values) +
+    
+    # Couleurs des seuils (Masquées de la légende)
+    scale_color_manual(
+      values = c("0" = "#3498db", "450" = "#27ae60", "650" = "#c0392b"),
+      guide = "none"
+    ) +
+    
+    # Découpage automatique en facettes (0, 450, 650 selon les données)
+    facet_wrap(~threshold_value, labeller = as_labeller(function(x) paste("Threshold:", x))) +
+    coord_cartesian(ylim = c(0, 900)) + 
+    
+    labs(
+      title = title_label, 
+      x = "Instant (s)", 
+      y = "Mean Stock",
+      linetype = ""
+    ) +
+    
+    # Thème blanc épuré pour le HTML
+    theme_minimal() +
+    theme(
+      plot.background = element_rect(fill = "white", color = NA),
+      panel.background = element_rect(fill = "white", color = NA),
+      text = element_text(color = "black", size = 12),
+      plot.title = element_text(face = "bold", size = 13, hjust = 0.5, margin = margin(b = 15)),
+      panel.grid.major = element_line(color = "#e2e8f0", linewidth = 0.5),
+      panel.grid.minor = element_blank(),
+      axis.text = element_text(color = "black"),
+      strip.background = element_rect(fill = "#f1f5f9", color = NA),
+      strip.text = element_text(color = "black", face = "bold", size = 11),
+      legend.position = "bottom",
+      legend.box = "vertical"
+    )
+}
+```
+
+## Graphique des courbes de ressources moyennes en fonction du seuil en control
+
+```{r}
+# Données de base
+df_r2 <- df_control_complet %>% filter(round_number == 2)
+
+# --- 1. LE GRAPH GLOBAL (3 facettes : 0, 450, 650) ---
+plot_control_final(
+  data = df_r2, 
+  title_label = "Overall average resource observed and theoritical trajectories",
+  split_profiles = FALSE  # <--- MODE GLOBAL
+)
+```
+
+```{r}
+# --- 2. LE GRAPH SÉPARÉ (2 facettes : 450, 650) ---
+plot_control_final(
+  data = df_r2, 
+  title_label = "Control: Average observed resource (Depleting vs Non-depleting)",
+  split_profiles = TRUE   # <--- MODE SÉPARÉ
+)
+```
+
+# II. Calculs des gains moyens finaux
+
+## Le niveau des seuils théoriques: quel impact sur le gain du joueur?
+
+```{r}
+# --- ANALYSE DE L'EFFICIENCE INDIVIDUELLE CONTRÔLE (ROUND 2) ---
+
+# 1. Extraction des gains finaux et du statut de chaque participant
+gains_control_indiv <- df_control_complet %>%
+  mutate(part_payoff = as.numeric(as.character(part_payoff))) %>%
+  group_by(participant) %>%
+  summarise(
+    threshold_value = first(threshold_value),
+    # On capture le statut de survie du participant (Solo)
+    est_non_depleting = any(statut_perso %in% c("Survivants", "Survivors", "Non-depleting")),
+    # On prend son gain cumulé final à la fin des 300 secondes
+    Gain_Final = last(part_payoff),
+    .groups = 'drop'
+  )
+
+# 2. Génération du tableau d'efficience par seuil
+tableau_efficience_control <- gains_control_indiv %>%
+  group_by(Threshold = threshold_value) %>%
+  summarise(
+    "N" = n(),
+    "Average Observed Payoff" = mean(Gain_Final, na.rm = TRUE),
+    
+    # Étape 1 : Moyenne des gains uniquement pour les participants solo Non-depleting
+    "Average Payoff Non-depleting" = mean(Gain_Final[est_non_depleting == TRUE], na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  # Intégration des gains optimaux théoriques solo
+  mutate(
+    "Optimal Payoff" = case_when(
+      Threshold == 0   ~ 85467.57,
+      Threshold == 450 ~ 85467.57,
+      Threshold == 650 ~ 81272.98,
+      TRUE ~ NA_real_
+    ),
+    # Calcul de l'efficience globale
+    "Efficiency (%)" = (`Average Observed Payoff` / `Optimal Payoff`) * 100,
+    
+    # Calcul de l'efficience spécifique des Non-depleting
+    "Efficiency Non-depleting (%)" = (`Average Payoff Non-depleting` / `Optimal Payoff`) * 100
+  ) %>%
+  # SÉCURITÉ & CORRECTION : Nettoyage du Seuil 0 avec le bon nom de variable
+  mutate(
+    `Average Payoff Non-depleting` = if_else(Threshold == 0, `Average Observed Payoff`, `Average Payoff Non-depleting`),
+    `Efficiency Non-depleting (%)` = if_else(Threshold == 0, `Efficiency (%)`, `Efficiency Non-depleting (%)`)
+  ) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  arrange(Threshold) %>%
+  
+  # INTERRUPTEUR DE POSITION : Réorganisation des colonnes dans l'ordre souhaité
+  select(
+    Threshold, 
+    N, 
+    `Average Observed Payoff`, 
+    `Optimal Payoff`, 
+    `Efficiency (%)`, 
+    `Average Payoff Non-depleting`, 
+    `Efficiency Non-depleting (%)`
+  )
+
+# 3. Rendu Kable (Ordre synchronisé horizontalement)
+tableau_efficience_control %>%
+  kable(
+    format = "html",
+    col.names = c(
+      "Threshold", "N", "Average Observed Payoff", 
+      "Optimal Payoff", "Efficiency (%)", 
+      "Average Payoff Non-depleting", "Efficiency Non-depleting (%)"
+    ),
+    align = "ccccccc",
+    caption = "Analysis of individual efficiency and behavioral profiles (Solo) - Round 2"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = TRUE,
+    font_size = 18
+  ) %>%
+  # En-tête propre pour le HTML blanc
+  row_spec(0, bold = TRUE, color = "black", background = "#f8f9fa") %>%
+  
+  # Configuration de base pour toutes les cellules (Noir sur fond Blanc)
+  column_spec(1:7, color = "black", background = "white") %>%
+  
+  # RÉALIGNEMENT DES STYLES DE COLONNES :
+  column_spec(3, bold = TRUE, color = "black") %>%   # Colonne 3
+  column_spec(5, bold = TRUE, color = "#27ae60") %>% # Colonne 5 : Efficiency (%) -> vert
+  column_spec(6, bold = TRUE, color = "black") %>%   # Colonne 6
+  column_spec(7, bold = TRUE, color = "#27ae60")     # Colonne 7 : Efficiency Non-depleting (%) -> Vert
+```
+
+<!-- Diapo 11 : le gain moyen réel est plus grand pour le seuil Th450 que pour le seuil zéro Th0. -->
+
+## Graphique control en prenant en compte les néfatifs
+
+```{r}
+# Graphique CONTROL : Gains au Round 2 par Seuil
+ggplot(gains_control_indiv, 
+       aes(x = as.factor(threshold_value), y = Gain_Final, fill = as.factor(threshold_value))) +
+  geom_boxplot(alpha = 0.7, outlier.shape = 1, width = 0.6) +
+  geom_jitter(width = 0.15, alpha = 0.4, size = 1) +
+  scale_fill_manual(values = c("0" = "#4C72B0", "450" = "#55A868", "650" = "#C44E52")) +
+  theme_minimal() +
+  labs(
+    title = "Part Payoff in Solo Round 2",
+    subtitle = "Overall part payoff relative to the collapse threshold ",
+    x = "Collapse Threshold",
+    y = "Part payoff", 
+    caption = "Each point represents a participant"
+  ) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 14),
+    axis.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+```
+
+<!-- la distribution des gains moyens réels est plus resserrée pour le seuil Th450 que pour le seuil Th0 -->
+
+## Graphique CONTROL : Gains au Round 2 par Seuil (Gains Positifs Uniquement)
+
+```{r}
+# 1. Filtrage des données issues de gains_control_indiv
+gains_control_positifs_seuils <- gains_control_indiv %>%
+  filter(Gain_Final >= 0)
+
+# 2. Le Graphique
+ggplot(gains_control_positifs_seuils, 
+       aes(x = as.factor(threshold_value), y = Gain_Final, fill = as.factor(threshold_value))) +
+  geom_boxplot(alpha = 0.7, outlier.shape = 1, width = 0.6) +
+  geom_jitter(width = 0.15, alpha = 0.4, size = 1) +
+  
+  # Couleurs par seuil : Bleu pour 0, Vert pour 450, Rouge pour 650
+  scale_fill_manual(values = c("0" = "#4C72B0", "450" = "#55A868", "650" = "#C44E52")) +
+  
+  # AJUSTEMENT : On force la vue à partir de 0 pour supprimer l'espace vide des négatifs
+  coord_cartesian(ylim = c(0, 90000)) +
+  
+  theme_minimal() +
+  labs(
+    title = "Part Payoff in Solo Round 2 (Positive Payoffs Only)",
+    subtitle = "Overall part payoff relative to the collapse threshold (excluding negative gains)",
+    x = "Collapse Threshold",
+    y = "Part payoff", 
+    caption = "Each point represents a participant"
+  ) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 14),
+    subtitle = element_text(size = 10, face = "italic"),
+    axis.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank(),
+    # Garantie fond blanc pour le HTML de Quarto
+    panel.background = element_rect(fill = "white", color = NA),
+    plot.background = element_rect(fill = "white", color = NA)
+  )
+```
+
+## Comparaison des gains moyens en fonction des Non-depleting et des depleting en control.
+
+```{r}
+gains_control_statut_r2 <- df_control_complet %>%
+  # group_by par participant pour analyser la trajectoire individuelle
+  group_by(participant) %>%
+  mutate(
+    # 1. Détection du depleting : si la ressource descend sous le seuil (pour les seuils > 0)
+    statut_calcule = if_else(any(ressource <= threshold_value & threshold_value > 0), 
+                             "Depleting", "Non-depleting"),
+    # Sécurité sur le type  e la variable de gain
+    part_payoff = as.numeric(as.character(part_payoff))
+  ) %>%
+  # 2. On isole l'instant final pour récupérer le bilan du round
+  filter(instant == max(instant)) %>%
+  summarise(
+    threshold_value = first(threshold_value),
+    
+    # 3. Calcul du Payoff Net Final (Sans le double last())
+    Gain_Final = last(part_payoff),
+    
+    statut = first(statut_calcule),
+    .groups = 'drop'
+  ) %>%
+  # 4. Encodage en facteur pour un affichage propre sur le graphique
+  mutate(statut = factor(statut, levels = c("Depleting", "Non-depleting")))
+
+
+# Graphique
+ggplot(gains_control_statut_r2, aes(x = statut, y = Gain_Final, fill = statut)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = 19) + 
+  
+  # CORRECTION : On enlève scales = "free_y" pour harmoniser les 3 facettes
+  facet_wrap(~threshold_value, labeller = label_both) +
+  
+  scale_fill_manual(values = c("Depleting" = "#C44E52", "Non-depleting" = "#55A868")) +
+  
+  # CORRECTION : Blocage strict des ordonnées de -150 000 à 90 000
+  coord_cartesian(ylim = c(-150000, 90000)) +
+  
+  theme_minimal() +
+  labs(
+    title = "Part payoff in Solo (Round 2) : Depleting vs Non-depleting",
+    subtitle = "Analysis of the same payoff relative to the final status to explain the dispersion", 
+    y = "Part payoff", 
+    x = "Status at the end of the round"
+  ) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 14),
+    strip.text = element_text(face = "bold", size = 12),
+    panel.grid.minor = element_blank()
+  )
+```
+
+## Boxplot sans les gains négatifs.
+
+```{r}
+# ==============================================================================
+# 1. PRÉPARATION DES DONNÉES (FILTRE GAINS NÉGATIFS INCLUS)
+# ==============================================================================
+gains_control_positifs_r2 <- df_control_complet %>%
+  # group_by par participant pour analyser la trajectoire individuelle
+  group_by(participant) %>%
+  mutate(
+    # 1. Détection du depleting : si la ressource descend sous le seuil (pour les seuils > 0)
+    statut_calcule = if_else(any(ressource <= threshold_value & threshold_value > 0), 
+                             "Depleting", "Non-depleting"),
+    # Sécurité sur le type de la variable de gain
+    part_payoff = as.numeric(as.character(part_payoff))
+  ) %>%
+  # 2. On isole l'instant final pour récupérer le bilan du round
+  filter(instant == max(instant)) %>%
+  summarise(
+    threshold_value = first(threshold_value),
+    
+    # 3. Calcul du Payoff Net Final
+    Gain_Final = last(part_payoff),
+    
+    statut = first(statut_calcule),
+    .groups = 'drop'
+  ) %>%
+  # AJOUT CRUCIAL : On exclut les participants ayant un gain strictement inférieur à 0
+  filter(Gain_Final >= 0) %>%
+  
+  # 4. Encodage en facteur pour un affichage propre sur le graphique
+  mutate(statut = factor(statut, levels = c("Depleting", "Non-depleting")))
+
+
+# ==============================================================================
+# 2. LE GRAPHIQUE (BOXPLOTS SANS GAINS NÉGATIFS)
+# ==============================================================================
+ggplot(gains_control_positifs_r2, aes(x = statut, y = Gain_Final, fill = statut)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = 19) + 
+  
+  # Harmonisation des 3 facettes
+  facet_wrap(~threshold_value, labeller = label_both) +
+  
+  scale_fill_manual(values = c("Depleting" = "#C44E52", "Non-depleting" = "#55A868")) +
+  
+  # AJUSTEMENT : Limite basse fixée à 0 puisqu'il n'y a plus de valeurs négatives
+  coord_cartesian(ylim = c(0, 90000)) +
+  
+  theme_minimal() +
+  labs(
+    title = "Part payoff in Solo (Round 2) : Depleting vs Non-depleting (Positive Payoffs Only)",
+    subtitle = "Analysis of positive payoffs relative to the final status to explain the dispersion", 
+    y = "Part payoff", 
+    x = "Status at the end of the round"
+  ) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 14),
+    subtitle = element_text(size = 10, face = "italic"),
+    strip.text = element_text(face = "bold", size = 12),
+    panel.grid.minor = element_blank(),
+    # Protection thème blanc Quarto HTML
+    panel.background = element_rect(fill = "white", color = NA),
+    plot.background = element_rect(fill = "white", color = NA)
+  )
+```
+
+# III. MSD de la ressource.
+
+## Définition : {.scrollable}
+
+Le Mean Square Deviation (MSD), ou écart quadratique moyen, mesure la moyenne des carrés des écarts entre deux variables. En élevant les écarts au carré, le MSD élimine les signes négatifs, évitant ainsi que les erreurs de sens opposé ne s'annulent tout en pénalisant de manière plus importante les écarts les plus élevés.
+
+```{r}
+#| echo: TRUE
+targets_opti_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_control_0   = R_co_S0_optimum, 
+    target_control_450 = R_co_S450_optimum, 
+    target_control_650 = R_co_S650_optimum,
+  )
+
+targets_myope_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_control_0   = R_co_S0_myope, 
+    target_control_450 = R_co_S450_myope, 
+    target_control_650 = R_co_S650_myope,
+  )
+
+# 1. Calcul du MSD moyen par participant pour le Round 2 uniquement
+df_msd_final_r2 <- df_control_complet %>%
+  
+  group_by(participant, threshold_value, statut_perso) %>%
+  summarise(
+    MSD_Optimal = mean(msd_ressource_optimal, na.rm = TRUE),
+    MSD_Myope = mean(msd_ressource_myope, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# 2. Préparation des données pour le graphique (Format Long)
+df_plot_msd_r2 <- df_msd_final_r2 %>%
+  pivot_longer(
+    cols = c(MSD_Optimal, MSD_Myope),
+    names_to = "Modele",
+    values_to = "MSD_Valeur"
+  ) %>%
+  mutate(Modele = case_when(
+    Modele == "MSD_Optimal" ~ "Optimal",
+    Modele == "MSD_Myope" ~ "Myopic Model",
+    TRUE ~ Modele
+  ))
+```
+
+## Diagramme en barres de la MSD (Round 2)
+
+```{r}
+ggplot(df_plot_msd_r2, aes(x = Modele, y = MSD_Valeur, fill = Modele)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  # Jitter avec couleurs adaptées au fond sombre
+  geom_jitter(width = 0.2, alpha = 0.4, color = "black", size = 0.8) +
+  # Facet par seuil pour comparer l'erreur selon le risque
+  facet_wrap(~threshold_value, labeller = label_both) +
+  labs(
+    title = "Strategic precision in Solo (Round 2)",
+    subtitle = "MSD Ressource : The lower the deviation, the more the participant follows the model",
+    x = "Reference Model",
+    y = "MSD Ressource"
+  ) +
+  # Style sombre Reveal.js
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "black"),
+    axis.text = element_text(color = "black"),
+    strip.text = element_text(color = "black", face = "bold", size = 12),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "black"),
+    panel.grid.minor = element_blank()
+  ) +
+  scale_fill_manual(values = c("Optimal" = "#55A868", "Myopic Model" = "#4C72B0"))
+```
+
+## Diagramme en barres de la MSD des Non-depleting.
+
+```{r}
+#| label: prep-msd-final-fix
+
+# Création du dataframe de base avec le statut de depleting
+df_msd_statut <- df_control_complet %>%
+  
+  group_by(participant, threshold_value) %>%
+  summarise(
+    MSD_Optimal = mean(msd_ressource_optimal, na.rm = TRUE),
+    MSD_Myopic = mean(msd_ressource_myope, na.rm = TRUE),
+    # On détermine si l'individu a depletingé ou non au cours du round
+    statut_perso = if_else(any(ressource <= threshold_value & threshold_value > 0), "Non-depleting", "Depleting"),
+    .groups = "drop"
+  )
+
+# 1. On filtre et on nettoie immédiatement les facteurs
+df_plot_msd_statut <- df_msd_statut %>%
+  filter(threshold_value != 0) %>% 
+  mutate(
+    statut_affichage = case_when(
+      statut_perso == "Non-depleting" ~ "Non-depleting",
+      statut_perso == "Depleting" ~ "Depleting",
+      TRUE ~ statut_perso
+    ),
+    seuil_affichage = paste0("Threshold value ", threshold_value)
+  ) %>%
+  pivot_longer(
+    cols = c(MSD_Optimal, MSD_Myopic),
+    names_to = "Modele",
+    values_to = "MSD_Value"
+  ) %>%
+  mutate(
+    Modele = if_else(Modele == "MSD_Optimal", "Optimal", "Myopic Model"),
+    # IMPORTANT : factor() puis droplevels() pour supprimer le Seuil 0 de la mémoire de R
+    statut_affichage = factor(statut_affichage, levels = c("Depleting", "Non-depleting")),
+    seuil_affichage = factor(seuil_affichage)
+  ) %>%
+  droplevels() # <--- CETTE LIGNE SUPPRIME LE SEUIL 0 DES FACETTES
+```
+
+```{r}
+#| label: graph-msd-non-depleting
+#| fig-height: 5
+
+df_plot_non_depleting <- df_plot_msd_statut %>% filter(statut_affichage == "Non-depleting")
+
+ggplot(df_plot_non_depleting, aes(x = Modele, y = MSD_Value, fill = Modele)) +
+  geom_boxplot(alpha = 0.6, outlier.shape = NA) +
+  geom_jitter(width = 0.15, alpha = 0.4, color = "black", size = 1) +
+  facet_wrap(~ seuil_affichage, labeller = label_value) +
+  labs(
+    title = "Strategic precision : The Non-depletings",
+    subtitle = "Comparison of the deviation on the depleting thresholds (450 & 650)",
+    x = NULL, y = "Mean Square Deviation"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "black"),
+    axis.text = element_text(color = "black"),
+    strip.text = element_text(color = "#55A868", face = "bold", size = 14),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "white")
+  ) +
+  scale_fill_manual(values = c("Optimal" = "#55A868", "Myopic Model" = "#4C72B0"))
+```
+
+## Diagramme en barres de la MSD des depletings.
+
+```{r}
+#| label: graph-msd-krashes
+#| fig-height: 5
+
+df_plot_krashes <- df_plot_msd_statut %>% filter(statut_affichage == "Depleting")
+
+ggplot(df_plot_krashes, aes(x = Modele, y = MSD_Value, fill = Modele)) +
+  geom_boxplot(alpha = 0.6, outlier.shape = NA) +
+  geom_jitter(width = 0.15, alpha = 0.4, color = "black", size = 1) +
+  facet_wrap(~ seuil_affichage, labeller = label_value) + 
+  labs(
+    title = "Strategic Precision : The Depletings",
+    subtitle = "Deviation to the models for the groups who depleted the ressource",
+    x = NULL, y = "MSD"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "black"),
+    axis.text = element_text(color = "black"),
+    strip.text = element_text(color = "red", face = "bold", size = 14),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "white")
+  ) +
+  scale_fill_manual(values = c("Optimal" = "#55A868", "Myopic Model" = "#4C72B0"))
+```
+
+```{r}
+# 1. Calcul des MSD et classification par Round
+typo_control <- df_control_complet %>%
+  
+  group_by(round_number, participant, threshold_value) %>% 
+  summarise(
+    msd_Opt = mean(msd_ressource_optimal, na.rm = TRUE),
+    msd_Myo = mean(msd_ressource_myope, na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    # Classification Solo
+    Meilleur_Modele = case_when(
+      msd_Opt <= msd_Myo ~ "Optimal (Long Term)",
+      msd_Myo < msd_Opt  ~ "Myopic (Short Term)",
+      TRUE               ~ "Unspecified"
+    )
+  )
+
+# 2. Création de l'ID fixe pour le suivi longitudinal
+typo_control <- typo_control %>%
+  mutate(
+    # On enlève le suffixe (ex: _R1) pour retrouver l'ID racine du participant
+    participant_id_fixe = as.factor(str_sub(participant, 1, -4))
+  )
+```
+
+```{r}
+df_control_complet <- df_control_complet %>%
+  mutate(participant_id_fixe = as.factor(str_sub(participant, 1, -4)))
+
+# Préparation pour le modèle logistique (Depleting au Round 2)
+df_logit_control_R2 <- df_control_complet %>%
+  
+  group_by(participant, threshold_value) %>%
+  summarise(
+    # On vérifie si le stock final a touché le seuil
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    depleting = if_else(stock_final <= threshold_value & threshold_value > 0, 1, 0),
+    threshold_value = as.factor(threshold_value)
+  )
+```
+
+```{r}
+# --- Modèle MSD Optimal
+# Pas de round_number ici car on est sur un seul round.
+mod_msd_opti <- lm(msd_ressource_optimal ~ threshold_value, 
+                   data = filter(df_control_complet, round_number == 2))
+```
+
+```{r}
+# --- Modèle Ressource ---
+modele_ressource_R2 <- lm(ressource ~ threshold_value, 
+                          data = filter(df_control_complet, round_number == 2))
+```
+
+```{r}
+# --- Modèle Logistique de depleting ---
+modele_depleting_R2_control <- glm(depleting ~ threshold_value, 
+                       data = df_logit_control_R2, 
+                       family = binomial)
+```
+
+## Tableau de probabilités de depleting en fonction du round et du seuil avec un modèle logistique
+
+```{r}
+# 1. Reconstruction du dataframe pour le Logit (Control - Round 2)
+df_logit_control <- df_control_complet %>%
+  group_by(participant, threshold_value) %>%
+  summarise(
+    # On vérifie le stock à la fin du round
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    # depleting = 1 si le stock a touché ou franchi le seuil (si seuil > 0)
+    depleting = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    threshold_value = as.factor(threshold_value)
+  )
+
+# 2. Modèle logistique
+modele_depleting_R2 <- glm(depleting ~ threshold_value, 
+                       data = df_logit_control, 
+                       family = binomial)
+
+# 3. Création de la grille de prédiction (Seulement Round 2)
+nouveaux_points <- data.frame(
+  threshold_value = levels(df_logit_control$threshold_value)
+)
+
+# Calcul des probabilités de depleting (0 à 1)
+nouveaux_points$prob_depleting <- predict(modele_depleting_R2, nouveaux_points, type = "response")
+
+# 4. Mise en forme du tableau final (CORRECTION : Noms des colonnes en Anglais)
+tableau_prob_depleting <- nouveaux_points %>%
+  mutate(prob_depleting = paste0(round(prob_depleting * 100, 1), " %")) %>%
+  select(
+    `Threshold` = threshold_value, 
+    `Depletion's Probability` = prob_depleting
+  )
+
+# Affichage du tableau kable
+tableau_prob_depleting %>%
+  kable(
+    align = "cc",
+    # CORRECTION : Remplacement de Collapse par Depleting
+    caption = "Depletion's probability by the logistic model (Solo - Round 2)"
+  ) %>%
+  kable_styling(full_width = TRUE, font_size = 18) %>%
+  row_spec(0, bold = TRUE, background = "white", color = "grey") %>%
+  column_spec(1, bold = TRUE, background = "white", color = "black") %>%
+  column_spec(2, background = "white", color = "red", bold = TRUE)
+```
+
+## Prédiction avec le genre et le niveau de patience
+
+```{r}
+#| label: tab-prediction-patience-gender-final
+
+# 1. Préparation des données avec coupure à la médiane
+median_patience <- median(as.numeric(as.character(df_control_complet$patience)), na.rm = TRUE)
+
+df_logit_v2 <- df_control_complet %>%
+  group_by(participant, threshold_value, gender, patience) %>%
+  summarise(
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    depleting = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    threshold_value = as.factor(threshold_value),
+    gender = as.factor(gender),
+    # Création du groupe binaire 50/50 basé sur la médiane
+    patience_num = as.numeric(as.character(patience)),
+    patience_groupe = if_else(patience_num >= median_patience, "Patient", "Impatient"),
+    patience_groupe = factor(patience_groupe, levels = c("Impatient", "Patient"))
+  )
+
+# 2. Modèle logistique basé sur la variable binaire
+modele_depleting_complet <- glm(depleting ~ threshold_value + gender + patience_groupe, 
+                            data = df_logit_v2, 
+                            family = binomial)
+
+# 3. Grille de prédiction (2 seuils x 2 genres x 2 groupes de patience)
+nouveaux_points <- expand.grid(
+  threshold_value = c("450", "650"),
+  gender = levels(df_logit_v2$gender),
+  patience_groupe = levels(df_logit_v2$patience_groupe)
+)
+
+# Calcul des probabilités prédites
+nouveaux_points$prob_depleting <- predict(modele_depleting_complet, nouveaux_points, type = "response")
+
+# Habillage des facteurs pour le graphique
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    gender_plot = case_when(
+      gender == 1 ~ "Male",
+      gender == 0 ~ "Female",
+      TRUE ~ as.character(gender)
+    )
+  ) 
+
+# 4. Création du graphique en barres avec ggplot2
+ggplot(nouveaux_points, aes(x = patience_groupe, y = prob_depleting, fill = gender_plot)) +
+  # position = "dodge" met les barres Homme/Femme côte à côte
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.7, alpha = 0.8) +
+  
+  facet_wrap(~paste("Threhsold value", threshold_value)) +
+  
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  scale_fill_manual(values = c("Male" = "#377EB8", "Female" = "#E41A1C")) +
+  
+  # CORRECTION : Titres et axes en anglais corrigés
+  labs(
+    title = "Impact of Patience Level on Depletion Probability",
+    subtitle = "Predictions from the logistic model (Split by Median)",
+    x = "Patience Status (50% Median Split)",
+    y = "Predicted Depleting Probability",
+    fill = "Gender"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "black"),
+    panel.grid.major = element_line(color = "grey", linewidth = 0.2),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "black"),
+    strip.text = element_text(color = "black", face = "bold", size = 12),
+    legend.position = "bottom"
+  )
+```
+
+## Tableau de fréquence des réponses sur le niveau de patience.
+
+```{r}
+# --- NOUVEAU : 5. TABLEAU DE FRÉQUENCE DE LA PATIENCE ---
+
+# On isole les participants uniques pour ne pas compter plusieurs fois le même sujet
+df_patience_unique <- df_logit_v2 %>% 
+  distinct(participant, .keep_all = TRUE)
+
+tab_frequence_patience <- df_patience_unique %>%
+  group_by(Niveau_Patience = as.numeric(as.character(patience))) %>%
+  summarise(
+    Effectif = n(),
+    Pourcentage = paste0(round((n() / nrow(df_patience_unique)) * 100, 1), " %"),
+    .groups = "drop"
+  ) %>%
+  arrange(Niveau_Patience)
+
+# Affichage du tableau stylisé
+kable(
+  tab_frequence_patience, 
+  format = "html",
+  col.names = c("Patience's level", "Participant's number", "Proportion (%)"),
+  align = c("c", "c", "c"),
+  caption = "Distribution of the patience's levels self-declared among the participants"
+) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed", "responsive"),
+    full_width = FALSE,
+    position = "center",
+    font_size = 14
+  ) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#2c3e50")
+```
+
+## Prédiction avec prise de risque déclarée et au genre
+
+```{r}
+#| label: tab-prediction-risk-gender-dual
+
+# 1. Préparation des données avec coupure à la médiane du risque
+median_risk <- median(as.numeric(as.character(df_control_complet$RISK_general)), na.rm = TRUE)
+
+df_logit_v3 <- df_control_complet %>%
+  group_by(participant, threshold_value, RISK_general, gender) %>%
+  summarise(
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    depleting = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    threshold_value = as.factor(threshold_value),
+    gender = as.factor(gender),
+    # Création du groupe binaire 50/50 basé sur la médiane du risque
+    risk_num = as.numeric(as.character(RISK_general)),
+    risk_groupe = if_else(risk_num > median_risk, "Risk-Seeking", "Risk-Averse"),
+    risk_groupe = factor(risk_groupe, levels = c("Risk-Averse", "Risk-Seeking"))
+  )
+
+# 2. Modèle logistique basé sur la variable binaire
+modele_risk_gender <- glm(depleting ~ threshold_value + risk_groupe + gender, 
+                          data = df_logit_v3, 
+                          family = binomial)
+
+# 3. Grille de prédiction (2 seuils x 2 genres x 2 groupes de risque)
+nouveaux_points <- expand.grid(
+  threshold_value = c("450", "650"),
+  gender = levels(df_logit_v3$gender),
+  risk_groupe = levels(df_logit_v3$risk_groupe)
+)
+
+# Calcul des probabilités prédites
+nouveaux_points$prob_depleting <- predict(modele_risk_gender, nouveaux_points, type = "response")
+
+# Habillage des facteurs (on garde les labels en français si tes slides sont en français, sinon change en "Male"/"Female")
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    gender_plot = case_when(
+      gender == 1 ~ "Male",
+      gender == 0 ~ "Female",
+      TRUE ~ as.character(gender)
+    )
+  )
+
+# 4. Création du graphique en barres avec ggplot2
+ggplot(nouveaux_points, aes(x = risk_groupe, y = prob_depleting, fill = gender_plot)) +
+  # Barres côte à côte
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.7, alpha = 0.8) +
+  
+  facet_wrap(~paste("Threshold", threshold_value)) +
+  
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  scale_fill_manual(values = c("Male" = "#377EB8", "Female" = "#E41A1C")) +
+  
+  # CORRECTION : Anglais corrigé et épuré
+  labs(
+    title = "Impact of Risk Preferences on Depletion Probability",
+    subtitle = "Predictions from the logistic model (Split by Median)",
+    x = "Risk Profile (50% Median Split)",
+    y = "Predicted Depleting Probability",
+    fill = "Gender"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "black"),
+    panel.grid.major = element_line(color = "grey", linewidth = 0.2),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "black"),
+    strip.text = element_text(color = "black", face = "bold", size = 12),
+    legend.position = "bottom"
+  )
+```
+
+## Tableau de fréquence des réponses sur le niveau de risque déclaré.
+
+```{r}
+df_risk_unique <- df_logit_v3 %>% 
+  distinct(participant, .keep_all = TRUE)
+
+tab_frequence_risk <- df_risk_unique %>%
+  group_by(Niveau_Risque = as.numeric(as.character(RISK_general))) %>%
+  summarise(
+    Effectif = n(),
+    Pourcentage = paste0(round((n() / nrow(df_risk_unique)) * 100, 1), " %"),
+    .groups = "drop"
+  ) %>%
+  arrange(Niveau_Risque)
+
+# Affichage du tableau Kable stylisé
+kable(
+  tab_frequence_risk, 
+  format = "html",
+  col.names = c("Risk Self-declared level", "Number of participants", "Proportion (%)"),
+  align = c("c", "c", "c"),
+  caption = "Distribution of the risk aversion self-declared (RISK-general) among the participants"
+) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed", "responsive"),
+    full_width = FALSE,
+    position = "center",
+    font_size = 14
+  ) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#2c3e50")
+```
+
+## 
+
+```{r}
+# ==========================================
+# 1. CALCUL DES MÉDIANES ET CRÉATION DES 4 PROFILS
+# ==========================================
+
+median_risk <- median(as.numeric(as.character(df_control_complet$RISK_general)), na.rm = TRUE)
+median_patience <- median(as.numeric(as.character(df_control_complet$patience)), na.rm = TRUE)
+
+df_logit_cross_control <- df_control_complet %>%
+  group_by(participant, threshold_value, RISK_general, patience, gender) %>%
+  summarise(
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    depleting = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    threshold_value = as.factor(threshold_value),
+    gender = as.factor(gender),
+    
+    risk_num = as.numeric(as.character(RISK_general)),
+    patience_num = as.numeric(as.character(patience)),
+    
+    # Création de la typologie croisée à 4 profils
+    profil_psy = case_when(
+      patience_num >= median_patience & risk_num > median_risk  ~ "Patient / Risk-Seeking",
+      patience_num >= median_patience & risk_num <= median_risk ~ "Patient / Risk-Averse",
+      patience_num < median_patience  & risk_num > median_risk  ~ "Impatient / Risk-Seeking",
+      patience_num < median_patience  & risk_num <= median_risk ~ "Impatient / Risk-Averse"
+    ),
+    # On passe en facteur (Profil de référence : Impatient & Averse au risque)
+    profil_psy = factor(profil_psy, levels = c(
+      "Impatient / Risk-Averse", 
+      "Impatient / Risk-Seeking", 
+      "Patient / Risk-Averse", 
+     "Patient / Risk-Seeking"
+   ))
+  )
+
+# ==========================================
+# 2. MODÈLE LOGISTIQUE GLOBAL
+# ==========================================
+
+# Le profil_psy capture l'effet combiné (Patience x Risque)
+modele_croise_control <- glm(
+  depleting ~ threshold_value + gender + profil_psy, 
+  data = df_logit_cross_control, 
+  family = binomial
+)
+
+#summary(modele_croise_control)
+
+# ==========================================
+# 3. GRILLE DE PRÉDICTION POUR LA DIAPO
+# ==========================================
+
+# On filtre pour exclure le seuil 0 (Baseline) de la prédiction des depleting
+grille_pred <- expand.grid(
+  threshold_value = c("450", "650"),
+  gender = levels(df_logit_cross_control$gender),
+  profil_psy = levels(df_logit_cross_control$profil_psy)
+)
+
+# Calcul des probabilités de depleting
+grille_pred$prob_depleting <- predict(modele_croise_control, grille_pred, type = "response")
+
+# Habillage propre pour le graphique
+grille_pred <- grille_pred %>%
+  mutate(
+    gender_plot = if_else(gender == "1", "Male", "Female"),
+    threshold_value = paste("Threshold value", threshold_value)
+  )
+
+# ==========================================
+# 4. LE GRAPHIQUE OPTIMISÉ POUR TES SLIDES (LÉGENDE COMPACTE)
+# ==========================================
+
+ggplot(grille_pred, aes(x = profil_psy, y = prob_depleting, fill = profil_psy)) +
+  geom_bar(stat = "identity", position = "dodge", alpha = 0.85, width = 0.7) +
+  facet_grid(gender_plot ~ threshold_value) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1), limits = c(0, 1)) +
+  scale_fill_brewer(palette = "Set2") +
+  labs(
+    title = "Probability of Depletion by Psychological Profile",
+    subtitle = "Interaction between Risk Tolerance and Patience levels",
+    x = NULL,
+    y = "Predicted Depletion Probability",
+    fill = "Profile"
+  ) +
+  theme_minimal(base_size = 14) +
+  # CONFIGURATION DE LA LÉGENDE SUR DEUX LIGNES
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE)) + 
+  theme(
+    axis.text.x = element_blank(), 
+    panel.grid.major.x = element_blank(),
+    strip.text = element_text(face = "bold"),
+    
+    # AJUSTEMENTS CRUCIAUX POUR LA TAILLE
+    legend.position = "bottom",
+    legend.title = element_text(size = 10, face = "bold"), # Titre de la légende plus petit
+    legend.text = element_text(size = 9),                  # Texte des profils plus petit
+    legend.key.size = unit(0.4, "cm"),                     # Carrés de couleur réduits (0.4 cm)
+    legend.spacing.y = unit(0.1, "cm")                     # Espace vertical condensé
+  )
+```
+
+## Prédiction avec la prisque de risque mesurée et au genre
+
+```{r}
+#| label: tab-prediction-risk-bret
+# 1. Préparation propre (Sécurité sur le depleting + filtres)
+df_logit_bret <- df_control_complet %>%
+  group_by(participant, threshold_value, BRET_boxes_collected, gender) %>%
+  summarise(
+    # Un depleting a eu lieu si la ressource a touché/dépassé le seuil à un moment donné
+    Depleting = if_else(any(ressource <= threshold_value) & first(threshold_value) > 0, 1, 0),
+    .groups = 'drop'
+  ) %>%
+  # On retire le seuil 0 car le Depleting y est mathématiquement impossible
+  filter(as.numeric(as.character(threshold_value)) > 0) %>%
+  mutate(
+    threshold_value = factor(threshold_value, levels = c("450", "650")),
+    gender = as.factor(gender)
+  )
+
+# 2. Modèle logistique
+modele_bret_gender <- glm(Depleting ~ threshold_value + BRET_boxes_collected + gender, 
+                          data = df_logit_bret, 
+                          family = binomial)
+
+# 3. Grille de prédiction dynamique
+nouveaux_points <- expand.grid(
+  threshold_value = levels(df_logit_bret$threshold_value),
+  BRET_boxes_collected = seq(min(df_logit_bret$BRET_boxes_collected, na.rm = TRUE), 
+                             max(df_logit_bret$BRET_boxes_collected, na.rm = TRUE), 
+                             length.out = 100),
+  gender = levels(df_logit_bret$gender)
+)
+
+# Calcul des probabilités de Depleting
+nouveaux_points$prob_depleting <- predict(modele_bret_gender, nouveaux_points, type = "response")
+
+# Recodage propre du genre pour le graphique
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    gender_plot = case_when(
+      gender == 1 ~ "Male",
+      gender == 0 ~ "Female",
+      TRUE ~ as.character(gender)
+    )
+  )
+
+# 4. Création du graphique GGPLOT
+ggplot(nouveaux_points, aes(x = BRET_boxes_collected, y = prob_depleting, color = gender_plot)) +
+  geom_line(linewidth = 1.2) +
+  facet_wrap(~paste("Threshold", threshold_value)) +
+  
+  scale_color_manual(
+    values = c("Male" = "#377EB8", "Female" = "#E41A1C")
+  ) +
+  
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  labs(
+    title = "Impact of the risk's taken (BRET) on the depletion's probability",
+    subtitle = "Logistic Model : solo condition (Round 2)",
+    x = "Number of boxes collected (BRET)",
+    y = "Depletion's probability predicted",
+    color = "Gender"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "#1a1a1a", color = NA),
+    panel.background = element_rect(fill = "#1a1a1a", color = NA),
+    text = element_text(color = "white"),
+    panel.grid.major = element_line(color = "#333333"),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "white"),
+    strip.text = element_text(color = "white", face = "bold", size = 12),
+    legend.position = "bottom"
+  )
+```
+
+::: {.callout-note appearance="simple" style="font-size: 16px; line-height: 1.3;"}
+### 💡
+
+- **Estimation (BRET_boxes_collected) :** -0.020589 (*sd* = 0.008659) ;
+- **Statistiques :** *z* = -2.378 ; ***p-value*** **= 0.01742**
+:::
+
+## Modèle économétrique par rapport à l'extraction moyenne théorique opti et myope.
+
+```{r}
+# 1. Préparation propre pour éviter les erreurs de signes
+df_ecart_final <- df_control_complet %>%
+  filter(threshold_value > 0) %>%
+  mutate(
+    # Sélection de la cible selon le seuil (R_ pour la ressource)
+    opti_cible = case_when(
+      threshold_value == 450 ~ R_co_S450_optimum,
+      threshold_value == 650 ~ R_co_S650_optimum,
+      TRUE ~ NA_real_
+    )
+  ) %>%
+  group_by(participant, threshold_value) %>%
+  summarise(
+    # Un Depleting a eu lieu si la ressource touche ou descend sous le seuil
+    Depleting = as.numeric(any(ressource <= threshold_value)),
+    # Calcul de l'écart moyen du stock par rapport à l'optimal théorique
+    under_resource = (mean(ressource, na.rm = TRUE) - mean(opti_cible, na.rm = TRUE))^2,
+    participant_id = as.factor(first(participant)),
+    .groups = "drop"
+  ) %>%
+  mutate(
+    # Standardisation pour faciliter la convergence et la lecture
+    under_resource_z = as.numeric(scale(under_resource)),
+    # On s'assure que 450 est la référence
+    threshold_f = factor(threshold_value, levels = c("450", "650"))
+  )
+
+# 2. Estimation du modèle (GLMER)
+modele_final <- glmer(
+  Depleting ~ threshold_f + under_resource_z + (1 | participant_id),
+  data = df_ecart_final,
+  family = binomial,
+  control = glmerControl(optimizer = "bobyqa")
+)
+
+# 3. Extraction pour Stargazer
+coefs_f <- fixef(modele_final)
+se_f    <- sqrt(diag(vcov(modele_final)))
+```
+
+## Impact des Seuils de Rupture sur l'Extraction Moyenne (Round 2)
+
+```{r}
+# --- 1. PRÉPARATION DES DONNÉES (AVEC SEUIL 0) ---
+df_extraction_zero <- df_control_complet %>%
+  group_by(participant, threshold_value) %>%
+  summarise(
+    # Variable dépendante : ce que le joueur extrait en moyenne
+    extraction_moyenne = mean(extraction, na.rm = TRUE), 
+    .groups = "drop"
+  ) %>%
+  mutate(
+    # Le seuil 0 est configuré comme le niveau de référence (ommis du tableau)
+    threshold_f = factor(threshold_value, levels = c("0", "450", "650"))
+  )
+
+# --- 2. ESTIMATION DU MODÈLE LINÉAIRE (OLS) ---
+modele_extraction <- lm(extraction_moyenne ~ threshold_f, data = df_extraction_zero)
+summary(modele_extraction)
+```
+
+## Modèle de probabilité de crash en fonction du risque mesuré et déclaré.
+
+```{r}
+df_control_complet <- df_control_complet %>% 
+  mutate(has_depleted = if_else(statut_perso == "Depleting", 1, 0))
+
+# Modèle logistique
+df_solo_unique <- df_control_complet %>% 
+  filter(instant == 300 & round_number == 2)
+
+mod_prob_depleting <- glm(
+  has_depleted ~ factor(threshold_value) + RISK_general + BRET_boxes_collected + 
+    understanding_faults + gender + revenu_mensuel,
+  data = df_solo_unique,
+  family = binomial(link = "logit")
+)
+summary(mod_prob_depleting)
+```
+
+# Partie 2 : Analyse du jeu (duo)
+
+# I. Premières analyses
+
+Graphique des courbes moyennes en fonction des conditions et du seuil des participants.
+
+```{r}
+# Chargement des bases de données
+path_jeu <- here("Base de données csv", "data_jeu_seuil.csv")
+df_jeu <- read.csv2(path_jeu, sep = ";", stringsAsFactors = FALSE) %>%
+  # 1. Conversion numérique sécurisée
+  mutate(across(where(~ !any(is.na(as.numeric(.)))), ~ as.numeric(.))) %>%
+  
+  # 2. Création des variables clés
+  mutate(
+    instant = as.numeric(instant),
+    threshold_value = as.numeric(threshold_value),
+    # Création de l'ID groupe unique (Session + Round + ID groupe de la session)
+    group_uid = paste0(session, "_R", round_number, "_G", group_id_in_subsession)
+  )
+
+# --- 2. DÉTECTION DU STATUT ---
+
+df_jeu <-df_jeu %>%
+  group_by(participant, round_number) %>%
+  
+  mutate(statut_perso = if_else(any(ressource <= threshold_value, na.rm = TRUE), 
+                                "Depleting" , "Non-depleting")) %>%
+  ungroup()
+
+# --- 1. CHARGEMENT ---
+path_trajectoires <- here("Base de données csv", "Trajectoires_Modele.csv")
+
+df_trajectoires_raw <- read.csv2(path_trajectoires, sep = ";", stringsAsFactors = FALSE) %>%
+  mutate(across(everything(), ~as.numeric(as.character(.))))
+
+# --- 2. SÉLECTION ET NETTOYAGE DES COLONNES THÉORIQUES ---
+df_theo_colonnes <- df_trajectoires_raw %>%
+  select(instant, starts_with("R_jeu"), starts_with("Ex_jeu"))
+
+
+df_jeu_complet <-df_jeu %>%
+  mutate(across(c(threshold_value, instant, ressource, extraction), as.numeric)) %>%
+  mutate(group_uid = paste0(session, "_P", participant)) %>%
+  
+  # Détection du Depleting individuel
+  group_by(group_uid, round_number) %>%
+  mutate(statut_perso = if_else(any(ressource <= threshold_value, na.rm = TRUE), "Depleting", "Non-depleting")) %>%
+  ungroup()
+
+# ---  JOINTURE (Chaque R_co et Ex_co devient une colonne du DF) ---
+df_jeu_complet <-df_jeu_complet %>%
+  left_join(df_theo_colonnes, by = "instant")
+
+
+# --- CALCUL DES MSD SPÉCIFIQUES (VERSION CORRIGÉE) ---
+df_jeu_complet <-df_jeu_complet %>%
+  mutate(
+    #Ressource Feedback
+    ressource_fb_jeu = case_when(
+      threshold_value == 0 ~ R_jeu_S0_fb,
+      TRUE ~ NA_real_
+    ),
+    #Extraction feedback
+    extraction_fb_jeu = case_when(
+      threshold_value == 0 ~ Ex_jeu_S0_fb,
+      TRUE ~ NA_real_
+    ),
+    #  Ressource optimal Social
+    ressource_os_jeu = case_when(
+      threshold_value == 0 ~ R_jeu_S0_os,
+      threshold_value == 450 ~ R_jeu_S450_os,
+      threshold_value == 650 ~ R_jeu_S650_os,
+      TRUE ~ NA_real_
+    ),
+    #Extraction optimal Social
+    extraction_os_jeu = case_when(
+      threshold_value == 0 ~ Ex_jeu_S0_os,
+      threshold_value == 450 ~ Ex_jeu_S450_os,
+      threshold_value == 650 ~ Ex_jeu_S650_os,
+      TRUE ~ NA_real_ 
+    ),
+    
+    #  Ressource MYOPE
+    ressource_myope_jeu = case_when(
+      threshold_value == 0 ~ R_jeu_S0_my,
+      TRUE ~ NA_real_
+    ),
+     # Extraction Myope
+    extraction_myope_jeu = case_when(
+     threshold_value == 0 ~ Ex_jeu_S0_my,
+     TRUE ~ NA_real_
+    ),
+    #Ressource Open Loop
+    ressource_ol_jeu = case_when(
+      threshold_value == 0 ~ R_jeu_S0_ol,
+      threshold_value == 450 ~ R_jeu_S450_ol,
+      threshold_value == 650 ~ R_jeu_S650_ol,
+      TRUE ~ NA_real_
+    ),
+    #Extraction Open Loop
+    extraction_ol_jeu = case_when(
+      threshold_value == 0 ~ Ex_jeu_S0_ol,
+      threshold_value == 450 ~ Ex_jeu_S450_ol,
+      threshold_value == 650 ~ Ex_jeu_S650_ol,
+      TRUE ~ NA_real_
+  )) %>%
+  # 4. Calcul des écarts
+  mutate(
+    msd_ressource_os = (ressource - ressource_os_jeu)^2,
+    msd_extraction_os = (extraction - extraction_os_jeu)^2,
+    msd_ressource_myope = (ressource - ressource_myope_jeu)^2,
+    msd_extraction_myope = (extraction - extraction_myope_jeu)^2,
+    msd_ressource_ol = (ressource - ressource_ol_jeu)^2,
+    msd_extraction_ol = (extraction - extraction_ol_jeu)^2,
+    msd_ressource_fb = (ressource - ressource_fb_jeu)^2,
+    msd_extraction_fb = (extraction - extraction_fb_jeu)^2
+  )
+
+## 
+df_final_jeu <- df_jeu_complet %>%
+  mutate(statut_groupe = if_else(group_threshold_crossed == 1 | group_threshold_crossed == TRUE, 
+                                 "Depleting", "Non-depleting")) %>%
+  # Création de l'ID de groupe  nique (Session + Round + Numéro de groupe)
+  mutate(group_uid = paste0(session, "_R", round_number, "_G", group_id_in_subsession)) %>%
+  ungroup()
+
+df_final_jeu <- df_final_jeu %>%
+  group_by(group_uid) %>%
+  # On crée le statut groupe basé sur les individus
+  mutate(statut_groupe_auto = if_else(any(statut_perso == "Depleting"), "Depleting", "Non-depleting")) %>%
+  ungroup()
+```
+
+## Graphique des courbes théoriques en jeu
+
+```{r}
+## Graphique des courbes théoriques - JEU SOCIAL (Légende Ultra-Compacte)
+# 1. Préparation des données avec des labels très courts
+df_res_plot_jeu <- df_trajectoires_raw %>%
+  select(
+    t = instant, 
+    `Myopic`            = R_jeu_S0_my,
+    `Feedback`          = R_jeu_S0_fb,
+    `OL (Th0)`           = R_jeu_S0_ol,
+    `OL (Th450)`         = R_jeu_S450_ol, 
+    `OL (Th650)`         = R_jeu_S650_ol,
+    `Social Opt. (Th0)`   = R_jeu_S0_os,
+    `Social Opt. (Th450)` = R_jeu_S450_os, 
+    `Social Opt. (Th650)` = R_jeu_S650_os
+  )
+
+# 2. Le Graphique avec Distinction Couleur (Stratégie) & Trait (Seuil)
+df_res_plot_jeu %>%
+  pivot_longer(-t, names_to = "Modele", values_to = "Stock") %>%
+  # On sépare le nom pour extraire la Stratégie et le Seuil (ex: "OL (Th450)" -> "OL" et "Th450)")
+  # Si pas de parenthèse (Myopic/Feedback), le seuil devient implicitement "Th0"
+  mutate(
+    Strategy = case_when(
+      str_detect(Modele, "Myopic") ~ "Myopic",
+      str_detect(Modele, "Feedback") ~ "Feedback",
+      str_detect(Modele, "OL") ~ "Open Loop",
+      str_detect(Modele, "Social Opt.") ~ "Social Optimal"
+    ),
+    Threshold = case_when(
+      str_detect(Modele, "Th450") ~ "Threshold 450",
+      str_detect(Modele, "Th650") ~ "Threshold 650",
+      TRUE ~ "Threshold 0 / Baseline"
+    ),
+    # On recrée une variable propre pour l'esthétique finale de la légende unifiée
+    Modele = factor(Modele, levels = c("Myopic", "Feedback", "OL (Th0)", "OL (Th450)", "OL (Th650)", "Social Opt. (Th0)", "Social Opt. (Th450)", "Social Opt. (Th650)"))
+  ) %>%
+  
+  ggplot(aes(x = t, y = Stock, color = Strategy, linetype = Threshold)) +
+  
+  # Lignes de seuils horizontales d'arrière-plan
+  geom_hline(yintercept = 450, linetype = "dashed", color = "grey60", alpha = 0.5) +
+  geom_hline(yintercept = 650, linetype = "dashed", color = "grey60", alpha = 0.5) +
+  
+  annotate("text", x = 2, y = 470, label = "Seuil 450", color = "grey40", size = 3, hjust = 0) +
+  annotate("text", x = 2, y = 670, label = "Seuil 650", color = "grey40", size = 3, hjust = 0) +
+  
+  geom_line(linewidth = 1.2) +
+  
+  # 1. Palette de COULEURS par grande Famille de Stratégie (Harmonieux et contrasté)
+  scale_color_manual(
+    values = c(
+      "Myopic"         = "#882255",  # Violet/Prune
+      "Feedback"       = "#4DAF4A",  # Vert
+      "Open Loop"      = "#FF7F00",  # Orange
+      "Social Optimal" = "#377EB8"   # Bleu
+    )
+  ) +
+  
+  # 2. Types de LIGNES par Seuil (Identique peu importe la stratégie)
+  scale_linetype_manual(
+    values = c(
+      "Threshold 0 / Baseline" = "solid",   # Continu pour le cas de base Th0
+      "Threshold 450"          = "dashed",  # Pointillés longs
+      "Threshold 650"          = "dotted"   # Pointillés courts
+    )
+  ) +
+  
+  labs(
+    title = "Comparison of Theoretical Models",
+    x = "Period (s)", 
+    y = "Mean stock",
+    color = "",
+    linetype = ""
+  ) +
+  
+  theme_minimal(base_size = 13) +
+  
+  # Configuration des légendes sur deux lignes pour rester compact
+  guides(
+    color = guide_legend(nrow = 1, order = 1),
+    linetype = guide_legend(nrow = 1, order = 2)
+  ) +
+  
+  theme(
+    panel.grid.minor = element_blank(),
+    panel.grid.major = element_line(color = "#f5f5f5"),
+    plot.title = element_text(face = "bold", size = 14, hjust = 0.5),
+    
+    # --- COMPRESSION ET NETTOYAGE DE LA LÉGENDE ---
+    legend.position = "bottom",
+    legend.box = "vertical",                     # Superpose la légende Couleur et la légende Trait
+    legend.text = element_text(size = 8.5),       
+    legend.title = element_text(size = 9, face = "bold"),
+    legend.key.size = unit(0.5, "cm"),            # Augmenté légèrement à 0.5 pour bien distinguer le type de pointillés
+    legend.spacing.x = unit(0.2, "cm"),          
+    legend.spacing.y = unit(0.02, "cm"),          
+    legend.box.margin = margin(t = -5, b = 0)    
+  )
+```
+
+## Effectif des participants en jeu et statistiques de survie
+
+```{r}
+library(tidyverse)
+library(knitr)
+library(kableExtra)
+
+# ==========================================
+# 1. CALCUL DU TEMPS DE depleting MOYEN (JEU)
+# ==========================================
+df_stats_depleting_jeu <- df_jeu_complet %>%
+  filter(threshold_value %in% c(450, 650)) %>%
+  group_by(group_uid, round_number, threshold_value) %>%
+  summarise(
+    # Détection du moment exact du franchissement de seuil pour le groupe
+    temps_survie = if(any(ressource <= threshold_value)) min(instant[ressource <= threshold_value]) else max(instant),
+    a_depleting = any(ressource <= threshold_value),
+    .groups = "drop"
+  ) %>%
+  # On ne garde que les groupes qui ont depleting
+  filter(a_depleting == TRUE) %>%
+  # On calcule la moyenne par Round et Seuil
+  group_by(threshold_value, round_number) %>%
+  summarise(
+    Moyenne_Depleting = mean(temps_survie, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+
+# ==========================================
+# 2. PRÉPARATION DU TABLEAU RÉCAPITULATIF
+# ==========================================
+stats_survie_jeu <- df_jeu_complet %>%
+  group_by(Round = round_number, Threshold = threshold_value) %>%
+  summarise(
+    N = n_distinct(group_uid),
+    Depleting = n_distinct(group_uid[statut_perso == "Depleting"]),
+    `Non-depleting` = N - Depleting,
+    `Survie (%)` = round((`Non-depleting` / N) * 100, 1),
+    .groups = "drop"
+  ) %>%
+  
+  # Fusion avec les temps moyens de Depleting calculés juste au-dessus
+  left_join(
+    df_stats_depleting_jeu, 
+    by = c("Threshold" = "threshold_value", "Round" = "round_number")
+  ) %>%
+  
+  # On renomme et on nettoie la colonne
+  rename(`Mean Depletion Time (s)` = Moyenne_Depleting) %>%
+  mutate(
+    `Mean Depletion Time (s)` = round(`Mean Depletion Time (s)`, 1),
+    # Remplacement du NA du Seuil 0 par 0
+    `Mean Depletion Time (s)` = if_else(is.na(`Mean Depletion Time (s)`), 0, `Mean Depletion Time (s)`)
+  )
+
+
+# ==========================================
+# 3. CRÉATION DU TABLEAU STYLISÉ HTML (ROUND 3)
+# ==========================================
+stats_survie_jeu %>%
+  # Ton filtre pour le Round 3 (attention : s'assurer que c'est un numérique ou caractère selon tes données, ici 3)
+  filter(Round == 3) %>%
+  kable(
+    format = "html", 
+    booktabs = TRUE, 
+    # Ajout du nom de la nouvelle colonne dans les en-têtes
+    col.names = c("Round", "Threshold", "N Groups", "Depleting", "Non-depleting", "Survival Rate (%)", "Mean Depletion Time (s)"),
+    align = "c", 
+    caption = "Survival rate and Depleting timing relative to the threshold level at Round 3 (Strategic Game)"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"), 
+    full_width = FALSE, 
+    position = "center",
+    font_size = 20  
+  ) %>%
+  # Style En-tête
+  row_spec(0, bold = TRUE, color = "white", background = "#2c3e50") %>% 
+  
+  # Couleurs du texte des données pour le thème HTML blanc
+  column_spec(1:5, color = "black") %>%
+  
+  # Colonne 6 (Taux de survie) : Vert stratégique
+  column_spec(6, bold = TRUE, color = "#55A868") %>%
+  
+  # Colonne 7 (Nouvelle colonne : Temps de Depleting moyen) : Rouge pour la lisibilité
+  column_spec(7, bold = TRUE, color = "#e74c3c")
+```
+
+## Graphique des courbes moyennes en jeu au round 3
+
+```{r}
+plot_jeu_final <- function(data, title_label, split_profiles = FALSE) {
+  
+  # 1. Récupération de la référence Seuil 0 (issue de df_final_jeu comme dans ton code)
+  df_theorie_Th0 <- df_final_jeu %>%
+    filter(threshold_value == 0) %>%
+    group_by(instant) %>%
+    summarise(res_os_Th0 = mean(ressource_os_jeu, na.rm = TRUE), .groups = "drop")
+
+  if (split_profiles) {
+    # --- MODE PAR PROFILS (Depleting vs Non-depleting) ---
+    # On applique le filtre sur les seuils avec contraintes (450 et 650)
+    df_travail <- data %>%
+      filter(threshold_value %in% c(450, 650)) %>%
+      mutate(
+        Trajectory_Type = if_else(statut_perso == "Non-depleting", 
+                                  "Experimental: Non-depleting", 
+                                  "Experimental: Depleting")
+      )
+  } else {
+    # --- MODE GLOBAL (Tout le monde ensemble) ---
+    df_travail <- data %>%
+      mutate(Trajectory_Type = "Experimental Global Mean")
+  }
+
+  # 2. Sécurisation du Depleting (Ton code de complétion des secondes à 0)
+  df_complet <- df_travail %>%
+    group_by(group_uid) %>% 
+    complete(instant = seq(1, 300, by = 1), fill = list(ressource = 0)) %>%
+    fill(threshold_value, ressource_os_jeu, ressource_ol_jeu, 
+         ressource_myope_jeu, ressource_fb_jeu, Trajectory_Type, .direction = "downup") %>%
+    ungroup()
+
+  # 3. Calcul des trajectoires moyennes par instant, seuil et type
+  df_avg <- df_complet %>%
+    group_by(instant, threshold_value, Trajectory_Type) %>%
+    summarise(
+      res_moyenne = mean(ressource, na.rm = TRUE),
+      res_os      = mean(ressource_os_jeu, na.rm = TRUE),
+      res_ol      = mean(ressource_ol_jeu, na.rm = TRUE),
+      res_myope   = mean(ressource_myope_jeu, na.rm = TRUE),
+      res_fb      = mean(ressource_fb_jeu, na.rm = TRUE),
+      .groups = "drop"
+    )
+
+  # Jointure automatique avec la référence Seuil 0
+  if (nrow(df_theorie_Th0) > 0) {
+    df_avg <- df_avg %>% left_join(df_theorie_Th0, by = "instant")
+  } else {
+    df_avg$res_os_Th0 <- NA
+  }
+
+  # Définition dynamique des formes de traits pour la légende
+  if (split_profiles) {
+    lt_values <- c(
+      "Myopic"                      = "dotted",
+      "Feedback"                    = "dotdash",
+      "Open Loop"                   = "dashed",
+      "Social Optimal"              = "solid",
+      "Optimal Th0 (Ref)"            = "twodash",
+      "Experimental: Non-depleting" = "solid",
+      "Experimental: Depleting"     = "longdash"
+    )
+  } else {
+    lt_values <- c(
+      "Myopic"                      = "dotted",
+      "Feedback"                    = "dotdash",
+      "Open Loop"                   = "dashed",
+      "Social Optimal"              = "solid",
+      "Optimal Th0 (Ref)"            = "twodash",
+      "Experimental Global Mean"    = "solid"
+    )
+  }
+
+  # 4. Construction du Graphique unique sur Fond Blanc
+  ggplot(df_avg, aes(x = instant)) +
+    
+    # --- ARRIÈRE PLAN : Modèles théoriques (Couleurs ajustées pour le fond blanc) ---
+    geom_line(aes(y = res_myope, linetype = "Myopic"), color = "#7f8c8d", linewidth = 0.7, alpha = 0.6) +
+    geom_line(aes(y = res_fb, linetype = "Feedback"), color = "#95a5a6", linewidth = 0.7, alpha = 0.6) +
+    geom_line(aes(y = res_ol, linetype = "Open Loop"), color = "#34495e", linewidth = 0.8, alpha = 0.7) +
+    geom_line(aes(y = res_os, linetype = "Social Optimal"), color = "#2980b9", linewidth = 1, alpha = 0.8) +
+    geom_line(aes(y = res_os_Th0, linetype = "Optimal Th0 (Ref)"), color = "#bdc3c7", linewidth = 0.7, alpha = 0.5) +
+    
+    # --- PREMIER PLAN : Courbes Expérimentales ---
+    geom_line(aes(y = res_moyenne, linetype = Trajectory_Type, color = factor(threshold_value)), linewidth = 1.5) +
+    
+    scale_linetype_manual(values = lt_values) +
+    
+    # Couleurs par seuil : Bleu pour 0, Vert pour 450, Rouge pour 650
+    scale_color_manual(
+      values = c("0" = "#3498db", "450" = "#27ae60", "650" = "#c0392b"),
+      guide = "none"
+    ) +
+    
+    # Facettage automatique (0, 450, 650 selon le mode choisi)
+    facet_wrap(~threshold_value, labeller = as_labeller(function(x) paste("Threshold:", x))) +
+    coord_cartesian(ylim = c(0, 800)) + 
+    
+    labs(
+      title = title_label, 
+      x = "Period (s)", 
+      y = "Mean Stock",
+      linetype = "Trajectories & Profiles"
+    ) +
+    
+    # Thème Blanc Strict & Professionnel
+    theme_minimal() +
+    theme(
+      panel.background = element_rect(fill = "white", color = NA),
+      plot.background = element_rect(fill = "white", color = NA),
+      panel.grid.minor = element_blank(),
+      panel.grid.major = element_line(color = "#e2e8f0", linewidth = 0.5),
+      text = element_text(color = "black", size = 12),
+      plot.title = element_text(face = "bold", size = 13, hjust = 0.5, margin = margin(b = 15)),
+      axis.text = element_text(color = "black"),
+      axis.title = element_text(face = "bold"),
+      axis.line = element_line(color = "black", linewidth = 0.5),
+      strip.background = element_rect(fill = "#f1f5f9", color = NA),
+      strip.text = element_text(color = "black", face = "bold", size = 11),
+      legend.position = "bottom",
+      legend.box = "vertical"
+    ) +
+    guides(linetype = guide_legend(nrow = 3, byrow = TRUE))
+}
+
+# Filtre de base : uniquement le Round 3 pour le groupe Jeu
+df_r3_jeu <- df_final_jeu %>% filter(round_number == 3)
+
+# ========================================================
+# GRAPH_1 : LE RENDU GLOBAL (3 facettes : 0, 450, 650)
+# ========================================================
+p_jeu_global <- plot_jeu_final(
+  data = df_r3_jeu,
+  title_label = "Strategic Game Round 3: Overall Experimental Means vs Theoretical Models",
+  split_profiles = FALSE # <--- MODE GLOBAL
+)
+print(p_jeu_global)
+```
+
+```{r}
+# ========================================================
+# GRAPH_2 : LE RENDU PAR COMPORTEMENT (2 facettes : 450, 650)
+# ========================================================
+p_jeu_split <- plot_jeu_final(
+  data = df_r3_jeu,
+  title_label = "Strategic Game Round 3: Behavioral Profiles (Depleting vs Non-depleting)",
+  split_profiles = TRUE  # <--- MODE SÉPARÉ
+)
+print(p_jeu_split)
+```
+
+# II. Calculs des gains moyens finaux
+
+## Le niveau des seuils théoriques: quel impact sur le gain du joueur?
+
+```{r}
+# --- ANALYSE DE L'EFFICIENCE INDIVIDUELLE (GAIN PAR JOUEUR) ---
+
+# 1. Extraction des gains réels individuels ET du statut de survie
+gains_reels_indiv <- df_jeu_complet %>%
+  mutate(part_payoff = as.numeric(as.character(part_payoff))) %>%
+  group_by(participant) %>%
+  summarise(
+    threshold_value = first(threshold_value),
+    # On capture si le groupe de ce participant a crashé ou non
+    est_non_depleting = any(statut_perso %in% c("Survivants", "Survivors", "Non-depleting")),
+    # On prend le gain cumulé final de l'individu
+    Gain_Indiv_Reel = last(part_payoff),
+    .groups = 'drop'
+  )
+
+# 2. Ajout des valeurs OS théoriques divisées par 2
+df_tableau_indiv <- gains_reels_indiv %>%
+  mutate(
+    Gain_OS_Theorique_Indiv = case_when(
+      threshold_value == 0   ~ 90160.11 / 2,
+      threshold_value == 450 ~ 90160.11 / 2,
+      threshold_value == 650 ~ 86257.74 / 2,
+      TRUE ~ NA_real_
+    )
+  )
+
+# 3. Génération du tableau d'efficience par seuil réorganisé
+tableau_efficience_indiv <- df_tableau_indiv %>%
+  group_by(Threshold_Value = threshold_value) %>%
+  summarise(
+    "N" = n(),
+    "Average Part Payoff" = mean(Gain_Indiv_Reel, na.rm = TRUE),
+    "Average Payoff Non-depleting" = mean(Gain_Indiv_Reel[est_non_depleting == TRUE], na.rm = TRUE),
+    "Optimal Payoff" = first(Gain_OS_Theorique_Indiv),
+    "Efficiency (%)" = (mean(Gain_Indiv_Reel, na.rm = TRUE) / first(Gain_OS_Theorique_Indiv)) * 100,
+    "Efficiency Non-depleting (%)" = (mean(Gain_Indiv_Reel[est_non_depleting == TRUE], na.rm = TRUE) / first(Gain_OS_Theorique_Indiv)) * 100,
+    .groups = 'drop'
+  ) %>%
+  # SÉCURITÉ : Nettoyage du Seuil 0 avec le bon nom de variable unifié
+  mutate(
+    `Average Payoff Non-depleting` = if_else(Threshold_Value == 0, `Average Part Payoff`, `Average Payoff Non-depleting`),
+    `Efficiency Non-depleting (%)` = if_else(Threshold_Value == 0, `Efficiency (%)`, `Efficiency Non-depleting (%)`)
+  ) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  arrange(Threshold_Value) %>%
+  
+  # INTERRUPTEUR DE POSITION : Alignement strict avec la structure du groupe contrôle
+  select(
+    Threshold_Value, 
+    N, 
+    `Average Part Payoff`, 
+    `Optimal Payoff`, 
+    `Efficiency (%)`, 
+    `Average Payoff Non-depleting`, 
+    `Efficiency Non-depleting (%)`
+  )
+
+# 4. Rendu Kable mis à jour (Ordre et styles synchronisés)
+tableau_efficience_indiv %>%
+  kable(
+    format = "html",
+    col.names = c(
+      "Threshold Value", "N", "Average Part Payoff", 
+      "Optimal Payoff", "Efficiency (%)", 
+      "Average Payoff Non-depleting", "Efficiency Non-depleting (%)"
+    ),
+    align = "ccccccc",
+    caption = "Collective efficiency and behavioral profile payoff analysis: average payoff by player vs social Optimal"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = TRUE, 
+    font_size = 18,
+    position = "center"
+  ) %>%
+  # En-tête propre pour le HTML blanc
+  row_spec(0, bold = TRUE, color = "black", background = "#f8f9fa") %>%
+  
+  # Configuration de base (Noir sur fond blanc)
+  column_spec(1:7, color = "black", background = "white") %>%
+  
+  # APPLICATION DES COULEURS EN MIROIR PARFAIT :
+  column_spec(3, bold = TRUE, color = "black") %>%   # Colonne 6 : Average Payoff Non-depleting 
+  column_spec(4, bold = TRUE, color = "red") %>%
+  column_spec(5, bold = TRUE, color = "#27ae60") %>% # Colonne 5 : Efficiency (%)
+  column_spec(6, bold = TRUE, color = "black") %>%   # Colonne 6 : Average Payoff Non-depleting 
+  column_spec(7, bold = TRUE, color = "#27ae60")     # Colonne 7 : Efficiency Non-depleting (%) 
+```
+
+En comparaison avec le groupe control :
+
+```{r}
+# --- ANALYSE DE L'EFFICIENCE INDIVIDUELLE CONTRÔLE (ROUND 2) ---
+
+# 1. Extraction des gains finaux et du statut de chaque participant
+gains_control_indiv <- df_control_complet %>%
+  mutate(part_payoff = as.numeric(as.character(part_payoff))) %>%
+  group_by(participant) %>%
+  summarise(
+    threshold_value = first(threshold_value),
+    # On capture le statut de survie du participant (Solo)
+    est_non_depleting = any(statut_perso %in% c("Survivants", "Survivors", "Non-depleting")),
+    # On prend son gain cumulé final à la fin des 300 secondes
+    Gain_Final = last(part_payoff),
+    .groups = 'drop'
+  )
+
+# 2. Génération du tableau d'efficience par seuil
+tableau_efficience_control <- gains_control_indiv %>%
+  group_by(Threshold = threshold_value) %>%
+  summarise(
+    "N" = n(),
+    "Average Observed Payoff" = mean(Gain_Final, na.rm = TRUE),
+    
+    # Étape 1 : Moyenne des gains uniquement pour les participants solo Non-depleting
+    "Average Payoff Non-depleting" = mean(Gain_Final[est_non_depleting == TRUE], na.rm = TRUE),
+    .groups = 'drop'
+  ) %>%
+  # Intégration des gains optimaux théoriques solo
+  mutate(
+    "Optimal Payoff" = case_when(
+      Threshold == 0   ~ 85467.57,
+      Threshold == 450 ~ 85467.57,
+      Threshold == 650 ~ 81272.98,
+      TRUE ~ NA_real_
+    ),
+    # Calcul de l'efficience globale
+    "Efficiency (%)" = (`Average Observed Payoff` / `Optimal Payoff`) * 100,
+    
+    # Calcul de l'efficience spécifique des Non-depleting
+    "Efficiency Non-depleting (%)" = (`Average Payoff Non-depleting` / `Optimal Payoff`) * 100
+  ) %>%
+  # SÉCURITÉ & CORRECTION : Nettoyage du Seuil 0 avec le bon nom de variable
+  mutate(
+    `Average Payoff Non-depleting` = if_else(Threshold == 0, `Average Observed Payoff`, `Average Payoff Non-depleting`),
+    `Efficiency Non-depleting (%)` = if_else(Threshold == 0, `Efficiency (%)`, `Efficiency Non-depleting (%)`)
+  ) %>%
+  mutate(across(where(is.numeric), ~ round(.x, 2))) %>%
+  arrange(Threshold) %>%
+  
+  # INTERRUPTEUR DE POSITION : Réorganisation des colonnes dans l'ordre souhaité
+  select(
+    Threshold, 
+    N, 
+    `Average Observed Payoff`, 
+    `Optimal Payoff`, 
+    `Efficiency (%)`, 
+    `Average Payoff Non-depleting`, 
+    `Efficiency Non-depleting (%)`
+  )
+
+# 3. Rendu Kable (Ordre synchronisé horizontalement)
+tableau_efficience_control %>%
+  kable(
+    format = "html",
+    col.names = c(
+      "Threshold", "N", "Average Observed Payoff", 
+      "Optimal Payoff", "Efficiency (%)", 
+      "Average Payoff Non-depleting", "Efficiency Non-depleting (%)"
+    ),
+    align = "ccccccc",
+    caption = "Analysis of individual efficiency and behavioral profiles (Solo) - Round 2"
+  ) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed"),
+    full_width = TRUE,
+    font_size = 18
+  ) %>%
+  # En-tête propre pour le HTML blanc
+  row_spec(0, bold = TRUE, color = "black", background = "#f8f9fa") %>%
+  
+  # Configuration de base pour toutes les cellules (Noir sur fond Blanc)
+  column_spec(1:7, color = "black", background = "white") %>%
+  
+  # RÉALIGNEMENT DES STYLES DE COLONNES :
+  column_spec(3, bold = TRUE, color = "black") %>% 
+  column_spec(4, bold = TRUE, color = "red") %>%
+  column_spec(5, bold = TRUE, color = "#27ae60") %>% 
+  column_spec(6, bold = TRUE, color = "black") %>%   
+  column_spec(7, bold = TRUE, color = "#27ae60")     
+```
+
+::: {.callout-note appearance="simple" style="font-size: 16px; line-height: 1.3;"}
+La moyenne pour tous les joueurs de la « somme des gains de zéro à l’infini » (aussi appelé « gains de la partie »).
+:::
+
+## Graphique jeu
+
+```{r}
+# --- RECONSTRUCTION DU DF_PLOT_GAINS (ROUND 3 UNIQUEMENT) ---
+
+# 1. Calcul des gains réels individuels (Filtré sur le Round 3)
+gains_reels <- df_jeu_complet %>%
+  filter(round_number == 3) %>% # <-- SÉCURITÉ : On ne garde que le Round 3
+  mutate(part_payoff = as.numeric(as.character(part_payoff))) %>%
+  
+  group_by(participant) %>%
+  summarise(
+    threshold_value = first(threshold_value),
+    Gain_Final = last(part_payoff),
+    .groups = 'drop'
+  )
+
+# 2. Calcul du gain OS théorique par seuil (à l'instant 300 du Round 3)
+gains_theoriques <- df_jeu_complet %>%
+  filter(round_number == 3 & instant == 300) %>% # <-- Filtré sur le Round 3
+  group_by(threshold_value) %>%
+  summarise(
+    Gain_OS_Theorique = first(ressource_os_jeu) / 2,
+    .groups = 'drop'
+  )
+
+# 3. Fusion des deux pour créer le df_plot_gains final
+df_plot_gains <- gains_reels %>%
+  left_join(gains_theoriques, by = "threshold_value") %>%
+  mutate(
+    Condition = "Round 3", # Textes en anglais pour l'axe X
+    Ecart_a_l_optimal = Gain_OS_Theorique - Gain_Final
+  )
+
+# --- VISUALISATION GRAPHIQUE EN ANGLAIS ---
+
+ggplot(df_plot_gains, aes(x = Condition, y = Gain_Final, fill = Condition)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = 1) +
+  
+  # Points pour montrer la distribution réelle
+  geom_jitter(width = 0.2, alpha = 0.3, size = 0.5) +
+  
+  # Facettage avec traduction de "Seuil" en "Threshold"
+  facet_wrap(~threshold_value, labeller = as_labeller(function(x) paste("Threshold:", x))) +
+  
+  # Couleur violette spécifique au Round 3 comme dans ton code d'origine
+  scale_fill_manual(values = c("Round 3" = "#8172B3")) +
+  
+  theme_minimal() +
+  
+  # TRADUCTION DES LABELS EN ANGLAIS
+  labs(
+    title = "Part Payoffs in the Strategic Game (Round 3)",
+    subtitle = "Distribution of individual Part payoffs by Depleting threshold",
+    x = "Game Condition",
+    y = "Part Payoff"
+  ) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 14),
+    strip.text = element_text(face = "bold", size = 12),
+    panel.grid.minor = element_blank()
+  )
+```
+
+## GAINS POSITIFS ONLY
+
+```{r}
+# --- RECONSTRUCTION DU DF_PLOT_GAINS (ROUND 3 UNIQUEMENT - GAINS POSITIFS) ---
+# 1. Calcul des gains réels individuels (Filtré sur le Round 3)
+gains_reels_positifs <- df_jeu_complet %>%
+  filter(round_number == 3) %>% 
+  mutate(part_payoff = as.numeric(as.character(part_payoff))) %>%
+  group_by(participant) %>%
+  summarise(
+    threshold_value = first(threshold_value),
+    Gain_Final = last(part_payoff),
+    .groups = 'drop'
+  ) %>%
+  # AJOUT CRUCIAL : On ne garde que les participants avec un gain supérieur ou égal à 0
+  filter(Gain_Final >= 0)
+
+# 2. Calcul du gain OS théorique par seuil (à l'instant 300 du Round 3)
+gains_theoriques <- df_jeu_complet %>%
+  filter(round_number == 3 & instant == 300) %>% 
+  group_by(threshold_value) %>%
+  summarise(
+    Gain_OS_Theorique = first(ressource_os_jeu) / 2,
+    .groups = 'drop'
+  )
+
+# 3. Fusion des deux pour créer le df_plot_gains final
+df_plot_gains_positifs <- gains_reels_positifs %>%
+  left_join(gains_theoriques, by = "threshold_value") %>%
+  mutate(
+    Condition = "Round 3", 
+    Ecart_a_l_optimal = Gain_OS_Theorique - Gain_Final
+  )
+
+# --- VISUALISATION GRAPHIQUE (GAINS POSITIFS UNIQUEMENT) ---
+
+ggplot(df_plot_gains_positifs, aes(x = Condition, y = Gain_Final, fill = Condition)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = 1) +
+  
+  # Points pour montrer la distribution réelle
+  geom_jitter(width = 0.2, alpha = 0.3, size = 0.5) +
+  
+  # Facettage par seuil
+  facet_wrap(~threshold_value, labeller = as_labeller(function(x) paste("Threshold:", x))) +
+  
+  # Couleur violette du Round 3
+  scale_fill_manual(values = c("Round 3" = "#8172B3")) +
+  
+  # AJUSTEMENT : On cadre l'axe Y à partir de 0 pour supprimer la zone vide des gains négatifs
+  coord_cartesian(ylim = c(0, 90000)) +
+  
+  theme_minimal() +
+  labs(
+    title = "Part Payoffs in the Strategic Game (Round 3 - Positive Payoffs Only)",
+    subtitle = "Distribution of individual Part payoffs by Depleting threshold (excluding negative gains)",
+    x = "Game Condition",
+    y = "Part Payoff"
+  ) +
+  theme(
+    legend.position = "none",
+    plot.title = element_text(face = "bold", size = 14),
+    subtitle = element_text(size = 10, face = "italic"),
+    strip.text = element_text(face = "bold", size = 12),
+    panel.grid.minor = element_blank(),
+    # Protection arrière-plan pour le rapport HTML Quarto
+    panel.background = element_rect(fill = "white", color = NA),
+    plot.background = element_rect(fill = "white", color = NA)
+  )
+```
+
+## Comparaison des gains moyens en fonction des Non-depleting et des Depleting en jeu.
+
+```{r}
+# 1. Préparation des gains pour le groupe JEU (avec plancher à 0)
+gains_jeu_statut <- df_jeu_complet %>%
+  group_by(participant, round_number) %>%
+  mutate(
+    # Détection du depleting au cours du round
+    statut_calcule = if_else(any(ressource <= threshold_value & threshold_value > 0), 
+                             "Depleting", "Non-depleting"),
+    # Conversion en numériq e
+    part_payoff = as.numeric(as.character(part_payoff))
+  ) %>%
+  filter(instant == max(instant)) %>%
+  summarise(
+    threshold_value = first(threshold_value),
+
+    Gain_Final = last(part_payoff),
+    
+    statut = first(statut_calcule),
+    Condition = paste0("R", round_number, "_Jeu"),
+    .groups = 'drop'
+  )
+
+gains_jeu_statut %>%
+  group_by(statut) %>%
+  summarise(
+    Minimum_Payoff = min(Gain_Final, na.rm = TRUE),
+    Median_Payoff  = median(Gain_Final, na.rm = TRUE),
+    Maximum_Payoff = max(Gain_Final, na.rm = TRUE),
+    Participants    = n()
+  )
+```
+
+Graphique de visualisation (Boxplot)
+
+```{r}
+# On filtre pour ne garder que le Round 3 et on passe les labels en anglais
+gains_plot_data_r3 <- gains_jeu_statut %>%
+  # SÉCURITÉ : On ne garde que le Round 3 de la condition Jeu
+  filter(Condition == "R3_Jeu") %>% 
+  mutate(
+    Condition = factor(Condition),
+    # TRADUCTION : Passage en anglais pour l'axe X et la légende
+    statut = case_when(
+      statut == "Non-depleting" ~ "Non-depleting",
+      statut == "Depleting" ~ "Depleting",
+      TRUE ~ as.character(statut)
+    ),
+    statut = factor(statut, levels = c("Non-depleting", "Depleting"))
+  )
+
+# --- THE CLEAN GRAPH (ROUND 3 ONLY) ---
+ggplot(gains_plot_data_r3, aes(x = statut, y = Gain_Final, fill = statut)) +
+  
+  # Boxplot épuré
+  geom_boxplot(alpha = 0.7) + 
+  
+  # Facettage par seuil uniquement (vu qu'on n'a plus qu'un seul Round)
+  facet_grid(threshold_value ~ ., 
+             labeller = labeller(threshold_value = as_labeller(function(x) paste("Threshold:", x)))) +
+  
+  # Échelles et Couleurs en anglais
+  scale_fill_manual(values = c("Depleting" = "#C44E52", "Non-depleting" = "#55A868")) +
+  coord_cartesian(ylim = c(0, NA)) + 
+  
+  # Cosmétique & Traductions anglaises
+  theme_minimal() +
+  labs(
+    title = "Comparison of Part Payoffs: Non-depleting vs Depleting (Round 3)",
+    subtitle = "Analysis of Part payoffs by strategic depleting threshold",
+    y = "Part Payoff",
+    x = ""
+  ) +
+  theme(
+    legend.position = "none", # Masquée car l'axe X (Non-depleting/Depleting) est déjà très explicite
+    strip.text = element_text(face = "bold", size = 11),
+    panel.grid.minor = element_blank(),
+    plot.title = element_text(face = "bold", size = 14)
+  )
+```
+
+# III. MSD de la ressource.
+
+```{r}
+targets_os_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_jeu_0   = R_jeu_S0_os,
+    target_jeu_450 = R_jeu_S450_os,
+    target_jeu_650 = R_jeu_S650_os
+  )
+#
+targets_myope_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_jeu_0   = R_jeu_S0_my,
+  )
+#
+targets_fb_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_jeu_0   = R_jeu_S0_fb, 
+  )
+#
+targets_ol_all <- df_trajectoires_raw %>%
+  select(
+    instant, 
+    target_jeu_0   = R_jeu_S0_ol, 
+    target_jeu_450 = R_jeu_S450_ol, 
+    target_jeu_650 = R_jeu_S650_ol,
+  )
+
+# --- CALCUL GLOBAL DES MSD PAR ROUND ---
+
+df_msd_tous_rounds <- df_jeu_complet %>%
+  # On groupe par Round EN PLUS des autres variables
+  group_by(group_uid, round_number, threshold_value, statut_perso) %>%
+  summarise(
+    # MSD Optimal Social
+    msd_res_os = mean(msd_ressource_os, na.rm = TRUE),
+    msd_ext_os = mean(msd_extraction_os, na.rm = TRUE),
+    
+    # MSD Myope
+    msd_res_myope = mean(msd_ressource_myope, na.rm = TRUE),
+    msd_ext_myope = mean(msd_extraction_myope, na.rm = TRUE),
+    
+    # MSD Open Loop
+    msd_res_ol = mean(msd_ressource_ol, na.rm = TRUE),
+    msd_ext_ol = mean(msd_extraction_ol, na.rm = TRUE),
+    
+    # MSD Feedback
+    msd_res_fb = mean(msd_ressource_fb, na.rm = TRUE),
+    msd_ext_fb = mean(msd_extraction_fb, na.rm = TRUE),
+    
+    .groups = "drop"
+  )
+```
+
+## Boxplot des MSD en jeu (Round 3)
+
+```{r}
+# On prépare la base et on nettoie les facteurs inutilisés
+df_plot_msd_r3_base <- df_msd_tous_rounds %>%
+  mutate(
+    statut_perso = as.character(statut_perso),
+    seuil_label = factor(paste0("Threshold ", threshold_value))
+  ) %>%
+  pivot_longer(
+    cols = c(msd_res_ol, msd_res_os, msd_res_myope, msd_res_fb),
+    names_to = "Modele",
+    values_to = "MSD_Valeur"
+  ) %>%
+  mutate(Modele = case_when(
+    Modele == "msd_res_ol" ~ "Open Loop",
+    Modele == "msd_res_os" ~ "Social Optimal",
+    Modele == "msd_res_myope" ~ "Myopic",
+    Modele == "msd_res_fb" ~ "Feedback",
+    TRUE ~ Modele
+  ))
+ggplot(df_plot_msd_r3_base, aes(x = Modele, y = MSD_Valeur, fill = Modele)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.2, alpha = 0.3, color = "black", size = 0.8) +
+  facet_wrap(~seuil_label) +
+  labs(
+    title = "Strategic precision : Overall (Round 3)",
+    subtitle = "Proximity to the theoricals models in survival situation",
+    x = NULL, y = "MSD Ressource"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "black"),
+    axis.text = element_text(color = "black"),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(color = "black", face = "bold", size = 12),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "white")
+  ) +
+  scale_fill_brewer(palette = "Set2")
+```
+
+## Boxplot des MSD en jeu pour les Non-depleting (Round 3)
+
+```{r}
+#| label: graph-msd-r3-survivors
+
+# SÉCURITÉ : On accepte les différentes étiquettes de survie possibles
+df_surv_r3 <- df_plot_msd_r3_base %>% 
+  filter(statut_perso == "Non-depleting") %>% 
+  filter(!is.na(MSD_Valeur)) %>%
+  filter(threshold_value %in% c(450, 650)) %>%
+  droplevels()
+
+# Construction du graphique (Sécurisé contre les dataframes vides)
+ggplot(df_surv_r3, aes(x = Modele, y = MSD_Valeur, fill = Modele)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) + 
+  geom_jitter(width = 0.2, alpha = 0.3, color = "black", size = 0.8) +
+  
+  facet_wrap(~seuil_label) +
+  
+  # Échelle bloquée à 6e+05 pour comparaison parfaite avec les Depletings
+  coord_cartesian(ylim = c(0, 400000)) +
+  
+  labs(
+    title = "Strategic precision : The Non-depletings (Round 3)",
+    subtitle = "Proximity to the theoretical models in survival situation",
+    x = NULL, 
+    y = "MSD Resource"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "black"),
+    axis.text = element_text(color = "black"),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(color = "#55A868", face = "bold", size = 12),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "#333333"),
+    panel.grid.minor = element_blank()
+  ) +
+  scale_fill_brewer(palette = "Set2")
+```
+
+## Boxplot des MSD en jeu pour les Depleting (Round 3)
+
+```{r}
+#| label: graph-msd-r3-depleting
+
+df_plot_krashes_r3 <- df_plot_msd_r3_base %>% 
+  filter(statut_perso == "Depleting") %>% 
+  filter(!is.na(MSD_Valeur)) %>%
+  droplevels() 
+
+ggplot(df_plot_krashes_r3, aes(x = Modele, y = MSD_Valeur, fill = Modele)) +
+  geom_boxplot(alpha = 0.7, outlier.shape = NA) +
+  geom_jitter(width = 0.2, alpha = 0.3, color = "black", size = 0.8) +
+  
+  facet_wrap(~seuil_label) +
+  
+  # ALIGNEMENT : On ajoute le coord_cartesian identique ici pour bloquer à 6e+05
+  coord_cartesian(ylim = c(0, 500000)) +
+  
+  labs(
+    title = "Strategic precision : The depletings (Round 3)",
+    subtitle = "Proximity to the theoriticals models in collapse situation",
+    x = NULL, 
+    y = "MSD Resource"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "black"),
+    axis.text = element_text(color = "black"),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    strip.text = element_text(color = "red", face = "bold", size = 12),
+    legend.position = "none",
+    panel.grid.major = element_line(color = "white")
+  ) +
+  scale_fill_brewer(palette = "Set2")
+```
+
+## Modèles économétriques
+
+```{r}
+# 1. On réduit les 600 lignes de chaque groupe à une seule ligne de moyennes
+typo_comportements <- df_final_jeu %>%
+  group_by(round_number, group_uid, threshold_value, ressource) %>% 
+  summarise(
+    msd_OS = mean(msd_ressource_os, na.rm = TRUE),    # Optimal Social
+    msd_OL = mean(msd_ressource_ol, na.rm = TRUE),    # Open Loop
+    msd_MY = mean(msd_ressource_myope, na.rm = TRUE), # Myope
+    msd_FB = mean(msd_ressource_fb, na.rm = TRUE),    # Feedback
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    # On compare les 4 modèles : le plus petit MSD gagne
+    Meilleur_Modele = case_when(
+      msd_OS <= msd_OL & msd_OS <= msd_MY & msd_OS <= msd_FB ~ "Social Optimal",
+      msd_OL <= msd_OS & msd_OL <= msd_MY & msd_OL <= msd_FB ~ "Open Loop",
+      msd_FB <= msd_OS & msd_FB <= msd_OL & msd_FB <= msd_MY ~ "Feedback",
+      msd_MY <= msd_OS & msd_MY <= msd_OL & msd_MY <= msd_FB ~ "Myopic",
+      TRUE ~ "Indéterminé"
+    )
+  )
+typo_comportements <- typo_comportements %>%
+  mutate(
+    # On enlève le dernier caractère (le chiffre) pour retrouver l'ID d'origine
+    group_id_fixe = str_sub(group_uid, 1, -2),
+    # On s'assure que c'est un facteur pour le modèle
+    group_id_fixe = as.factor(group_id_fixe)
+  )
+```
+
+```{r}
+mod_mixte_msd <- lm(
+  ressource ~ msd_OS + msd_OL + msd_FB + msd_MY, 
+  data = typo_comportements
+)
+# 3. Ton summary prêt à être interprété !
+summary(mod_mixte_msd)
+```
+
+::: {.callout-note appearance="simple" style="font-size: 16px; line-height: 1.3;"}
+### 💡 Note Méthodologique : REML
+
+Le REML (*Restricted Maximum Likelihood*) est une méthode d'estimation pour modèles mixtes qui corrige les biais de calcul en isolant les effets fixes, garantissant ainsi une mesure beaucoup plus précise et fiable de la variance de nos données répétées.
+:::
+
+## Influence du seuil sur le niveau de ressource.
+
+```{r}
+# 1. Nettoyage de l'ID groupe (si tes ID finissent par 1, 2, 3... pour les rounds)
+df_jeu_complet <- df_jeu_complet %>%
+  mutate(group_id_fixe = as.factor(str_sub(group_uid, 1, -2)))
+
+# Modèle pour le Round 3 uniquement
+# On retire 'round_number' car c'est une constante maintenant
+modele_ressource_r3 <- lmer(ressource ~ as.factor(threshold_value) + (1 | group_id_fixe), 
+                            data = df_jeu_complet)
+
+# Pour voir les résultats sans erreur
+summary(modele_ressource_r3)
+```
+
+::: {.callout-note appearance="simple" style="font-size: 16px; line-height: 1.3;"}
+### 💡 Note méthodologique : Approximation de Satterthwaite
+
+L'approximation de Satterthwaite (utilisée dans les tests t de Welch) ajuste les degrés de liberté pour comparer rigoureusement les moyennes de deux groupes lorsque leurs tailles d'échantillon ou leurs variances sont hétérogènes, évitant ainsi d'augmenter le taux de faux positifs.
+:::
+
+## Tableau de probabilités de depleting en fonction du round et du seuil avec un modèle logistique
+
+```{r}
+# 1. Préparation Round 3 uniquement
+df_logit_r3 <- df_final_jeu %>%
+  group_by(group_uid, threshold_value) %>%
+  summarise(stock_final = last(ressource), .groups = 'drop') %>%
+  mutate(
+    depleting = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    threshold_value = as.factor(threshold_value)
+  )
+
+# 2. Modèle Logistique Simple
+modele_depleting_r3 <- glm(depleting ~ threshold_value, 
+                       data = df_logit_r3, 
+                       family = binomial)
+
+# 3. Prédiction
+nouveaux_points <- data.frame(threshold_value = levels(df_logit_r3$threshold_value))
+nouveaux_points$prob_depleting <- predict(modele_depleting_r3, nouveaux_points, type = "response")
+
+# 4. Tableau Kable
+nouveaux_points %>%
+  mutate(prob_depleting = round(prob_depleting * 100, 1)) %>%
+  kable(align = "c", 
+        col.names = c("Threshold value", "Depletion probability (%)"),
+        caption = "Depletion probability predicted for the Round 3") %>%
+  kable_styling(full_width = FALSE, bootstrap_options = "striped")
+```
+
+## Modèle sur le depleting en fonction du seuil.
+
+```{r}
+summary(modele_depleting_r3)
+```
+
+## Tableau de probabilités de depleting (Genre & Patience)
+
+```{r}
+#| label: tab-prediction-patience-gender-mixed
+
+# 1. Préparation des données avec coupure à la médiane de la patience (Jeu)
+median_patience_jeu <- median(as.numeric(as.character(df_jeu_complet$patience)), na.rm = TRUE)
+
+df_logit_jeu_v2 <- df_jeu_complet %>%
+  group_by(round_number, group_uid, threshold_value, gender, patience) %>%
+  summarise(
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    depleting = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    # Création de l'ID groupe stable sur tous les rounds
+    group_id_permanent = as.factor(str_replace(group_uid, "_R[1-3]_", "_")),
+    threshold_value = as.factor(threshold_value),
+    gender = as.factor(gender),
+    
+    # Création du groupe binaire 50/50 basé sur la médiane
+    patience_num = as.numeric(as.character(patience)),
+    patience_groupe = if_else(patience_num >= median_patience_jeu, "Patient", "Impatient"),
+    patience_groupe = factor(patience_groupe, levels = c("Impatient", "Patient"))
+  )
+
+# 2. Modèle Logistique Mixte (glmer) basé sur la variable binaire
+library(lme4)
+modele_depleting_mixte_pat <- glmer(depleting ~ threshold_value + gender + patience_groupe + (1|group_id_permanent), 
+                                data = df_logit_jeu_v2, 
+                                family = binomial)
+
+# 3. Grille de prédiction (Effets fixes uniquement)
+nouveaux_points <- expand.grid(
+  threshold_value = c("450", "650"),
+  gender = levels(df_logit_jeu_v2$gender),
+  patience_groupe = levels(df_logit_jeu_v2$patience_groupe)
+)
+
+# re.form = NA prédit pour un groupe "moyen"
+nouveaux_points$prob_depleting <- predict(modele_depleting_mixte_pat, nouveaux_points, 
+                                      re.form = NA, type = "response")
+
+# Habillage et encodage des étiquettes en anglais
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    gender_plot = case_when(
+      gender == 1 ~ "Male",
+      gender == 0 ~ "Female",
+      TRUE ~ as.character(gender)
+    ),
+    gender_plot = factor(gender_plot, levels = c("Male", "Female"))
+  )
+
+# 4. Création du graphique en barres (Cohérence totale avec tes autres slides)
+ggplot(nouveaux_points, aes(x = patience_groupe, y = prob_depleting, fill = gender_plot)) +
+  # Barres côte à côte
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.7, alpha = 0.8) +
+  
+  # Facettes anglaises
+  facet_wrap(~paste("Threshold", threshold_value)) +
+  
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  scale_fill_manual(values = c("Male" = "#377EB8", "Female" = "#E41A1C")) +
+  
+  # Titres, sous-titres et axes 100% en anglais corrigé
+  labs(
+    title = "Impact of Patience Level on Depletion Probability (Strategic Game)",
+    subtitle = "Predictions from the mixed-effects logistic model (Split by Median)",
+    x = "Patience Status (50% Median Split)",
+    y = "Predicted Depletion Probability",
+    fill = "Gender"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "black"),
+    panel.grid.major = element_line(color = "#333333", linewidth = 0.2),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "black"),
+    strip.text = element_text(color = "black", face = "bold", size = 12),
+    legend.position = "bottom"
+  )
+```
+
+## Tableau de fréquence des réponses sur le niveau de patience.
+
+```{r}
+# --- NOUVEAU : 5. TABLEAU DE FRÉQUENCE DE LA PATIENCE ---
+
+# On isole les participants uniques pour ne pas compter plusieurs fois le même sujet
+df_patience_unique <- df_logit_jeu_v2 %>% 
+  distinct(group_uid, .keep_all = TRUE)
+
+tab_frequence_patience <- df_patience_unique %>%
+  group_by(Niveau_Patience = as.numeric(as.character(patience))) %>%
+  summarise(
+    Effectif = n(),
+    Pourcentage = paste0(round((n() / nrow(df_patience_unique)) * 100, 1), " %"),
+    .groups = "drop"
+  ) %>%
+  arrange(Niveau_Patience)
+
+# Affichage du tableau stylisé
+kable(
+  tab_frequence_patience, 
+  format = "html",
+  col.names = c("Patience level", "Number of participants", "Proportion (%)"),
+  align = c("c", "c", "c"),
+  caption = "Distribution of the patience's levels self-declared among the participants"
+) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed", "responsive"),
+    full_width = FALSE,
+    position = "center",
+    font_size = 14
+  ) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#2c3e50")
+```
+
+## Tableau de probabilités de depleting (Genre & prise de risque)
+
+```{r}
+#| label: tab-prediction-risk-gender-mixed
+#| results: asis
+
+# 1. Préparation des données avec coupure à la médiane du risque (Jeu)
+median_risk_jeu <- median(as.numeric(as.character(df_jeu_complet$RISK_general)), na.rm = TRUE)
+
+df_logit_jeu_v3 <- df_jeu_complet %>%
+  group_by(round_number, group_uid, threshold_value, gender, RISK_general) %>%
+  summarise(
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    depleting = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    # Création de l'ID groupe stable (ignore le numéro de round)
+    group_id_permanent = as.factor(str_replace(group_uid, "_R[1-3]_", "_")),
+    threshold_value = as.factor(threshold_value),
+    gender = as.factor(gender),
+    
+    # Création du groupe binaire 50/50 basé sur la médiane
+    risk_num = as.numeric(as.character(RISK_general)),
+    risk_groupe = if_else(risk_num > median_risk_jeu, "Risk-Seeking", "Risk-Averse"),
+    risk_groupe = factor(risk_groupe, levels = c("Risk-Averse", "Risk-Seeking"))
+  )
+
+# 2. Modèle Logistique Mixte (glmer) basé sur la variable binaire
+library(lme4)
+modele_depleting_mixte <- glmer(depleting ~ threshold_value + gender + risk_groupe + (1|group_id_permanent), 
+                            data = df_logit_jeu_v3, 
+                            family = binomial)
+
+# 3. Grille de prédiction (Effets fixes uniquement)
+nouveaux_points <- expand.grid(
+  threshold_value = c("450", "650"),
+  gender = levels(df_logit_jeu_v3$gender),
+  risk_groupe = levels(df_logit_jeu_v3$risk_groupe)
+)
+
+# re.form = NA est crucial : on prédit pour un groupe "moyen" (effet fixe uniquement)
+nouveaux_points$prob_depleting <- predict(modele_depleting_mixte, nouveaux_points, 
+                                      re.form = NA, type = "response")
+
+# Habillage et encodage des étiquettes en anglais
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    gender_plot = case_when(
+      gender == 1 ~ "Male",
+      gender == 0 ~ "Female",
+      TRUE ~ as.character(gender)
+    ),
+    gender_plot = factor(gender_plot, levels = c("Male", "Female"))
+  )
+
+# 4. Création du graphique en barres (Identique au style Control)
+ggplot(nouveaux_points, aes(x = risk_groupe, y = prob_depleting, fill = gender_plot)) +
+  # Barres côte à côte
+  geom_bar(stat = "identity", position = position_dodge(width = 0.8), width = 0.7, alpha = 0.8) +
+  
+  # Facettes affichant "Threshold" au lieu de "Seuil"
+  facet_wrap(~paste("Threshold", threshold_value)) +
+  
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  scale_fill_manual(values = c("Male" = "#377EB8", "Female" = "#E41A1C")) +
+  
+  # Titres, sous-titres et axes 100% en anglais
+  labs(
+    title = "Impact of Risk Preferences on Depletion Probability (Strategic Game)",
+    subtitle = "Predictions from the mixed-effects logistic model (Split by Median)",
+    x = "Risk Profile (50% Median Split)",
+    y = "Predicted Depletion Probability",
+    fill = "Gender"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "black"),
+    panel.grid.major = element_line(color = "#333333", linewidth = 0.2),
+    panel.grid.minor = element_blank(),
+    axis.text = element_text(color = "black"),
+    strip.text = element_text(color = "black", face = "bold", size = 12),
+    legend.position = "bottom"
+  )
+```
+
+## Tableau de fréquence des réponses sur le niveau de risque déclaré.
+
+```{r}
+df_risk_unique <- df_logit_jeu_v3 %>% 
+  distinct(group_uid, .keep_all = TRUE)
+
+tab_frequence_risk <- df_risk_unique %>%
+  group_by(Niveau_Risque = as.numeric(as.character(RISK_general))) %>%
+  summarise(
+    Effectif = n(),
+    Pourcentage = paste0(round((n() / nrow(df_risk_unique)) * 100, 1), " %"),
+    .groups = "drop"
+  ) %>%
+  arrange(Niveau_Risque)
+
+# Affichage du tableau Kable stylisé
+kable(
+  tab_frequence_risk, 
+  format = "html",
+  col.names = c("Self declared risk aversion level", "Number of participants", "Proportion (%)"),
+  align = c("c", "c", "c"),
+  caption = "Distribution of the self declared risk (RISK_genral) among the participants"
+) %>%
+  kable_styling(
+    bootstrap_options = c("striped", "hover", "condensed", "responsive"),
+    full_width = FALSE,
+    position = "center",
+    font_size = 14
+  ) %>%
+  row_spec(0, bold = TRUE, color = "white", background = "#2c3e50")
+```
+
+## Profil combinés : Patient/Impatient x Risque averse/Preneur de risque
+
+```{r}
+# ==========================================
+# 1. CALCUL DES MÉDIANES ET CRÉATION DES 4 PROFILS
+# ==========================================
+
+median_risk <- median(as.numeric(as.character(df_jeu_complet$RISK_general)), na.rm = TRUE)
+median_patience <- median(as.numeric(as.character(df_jeu_complet$patience)), na.rm = TRUE)
+
+df_logit_cross_jeu <- df_jeu_complet %>%
+  group_by(participant, threshold_value, RISK_general, patience, gender) %>%
+  summarise(
+    stock_final = last(ressource), 
+    .groups = 'drop'
+  ) %>%
+  mutate(
+    depleting = if_else(threshold_value > 0 & stock_final <= threshold_value, 1, 0),
+    threshold_value = as.factor(threshold_value),
+    gender = as.factor(gender),
+    
+    risk_num = as.numeric(as.character(RISK_general)),
+    patience_num = as.numeric(as.character(patience)),
+    
+    # Création de la typologie croisée à 4 profils
+    profil_psy = case_when(
+      patience_num >= median_patience & risk_num > median_risk  ~ "Patient / Risk-Seeking",
+      patience_num >= median_patience & risk_num <= median_risk ~ "Patient / Risk-Averse",
+      patience_num < median_patience  & risk_num > median_risk  ~ "Impatient / Risk-Seeking",
+      patience_num < median_patience  & risk_num <= median_risk ~ "Impatient / Risk-Averse"
+    ),
+    # On passe en facteur (Profil de référence : Impatient & Averse au risque)
+    profil_psy = factor(profil_psy, levels = c(
+      "Impatient / Risk-Averse", 
+      "Impatient / Risk-Seeking", 
+      "Patient / Risk-Averse", 
+     "Patient / Risk-Seeking"
+   ))
+  )
+
+# ==========================================
+# 2. MODÈLE LOGISTIQUE GLOBAL
+# ==========================================
+
+# Le profil_psy capture l'effet combiné (Patience x Risque)
+modele_croise_jeu <- glm(
+  depleting ~ threshold_value + gender + profil_psy, 
+  data = df_logit_cross_jeu, 
+  family = binomial
+)
+
+#summary(modele_croise_jeu)
+
+# ==========================================
+# 3. GRILLE DE PRÉDICTION POUR LA DIAPO
+# ==========================================
+
+# On filtre pour exclure le seuil 0 (Baseline) de la prédiction des depleting
+grille_pred <- expand.grid(
+  threshold_value = c("450", "650"),
+  gender = levels(df_logit_cross_jeu$gender),
+  profil_psy = levels(df_logit_cross_jeu$profil_psy)
+)
+
+# Calcul des probabilités de depleting
+grille_pred$prob_depleting <- predict(modele_croise_jeu, grille_pred, type = "response")
+
+# Habillage propre pour le graphique
+grille_pred <- grille_pred %>%
+  mutate(
+    gender_plot = if_else(gender == "1", "Male", "Female"),
+    Seuil = paste("Threshold value", threshold_value)
+  )
+
+# ==========================================
+# 4. LE GRAPHIQUE OPTIMISÉ POUR TES SLIDES (LÉGENDE COMPACTE)
+# ==========================================
+
+ggplot(grille_pred, aes(x = profil_psy, y = prob_depleting, fill = profil_psy)) +
+  geom_bar(stat = "identity", position = "dodge", alpha = 0.85, width = 0.7) +
+  facet_grid(gender_plot ~ Seuil) +
+  scale_y_continuous(labels = scales::percent_format(accuracy = 1), limits = c(0, 1)) +
+  scale_fill_brewer(palette = "Set2") +
+  labs(
+    title = "Probability of Depletion by combined profils",
+    subtitle = "Interaction between Risk Tolerance and Patience levels",
+    x = NULL,
+    y = "Predicted Depletion Probability",
+    fill = "Profile"
+  ) +
+  theme_minimal(base_size = 14) +
+  # CONFIGURATION DE LA LÉGENDE SUR DEUX LIGNES
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE)) + 
+  theme(
+    axis.text.x = element_blank(), 
+    panel.grid.major.x = element_blank(),
+    strip.text = element_text(face = "bold"),
+    
+    # AJUSTEMENTS CRUCIAUX POUR LA TAILLE
+    legend.position = "bottom",
+    legend.title = element_text(size = 10, face = "bold"), # Titre de la légende plus petit
+    legend.text = element_text(size = 9),                  # Texte des profils plus petit
+    legend.key.size = unit(0.4, "cm"),                     # Carrés de couleur réduits (0.4 cm)
+    legend.spacing.y = unit(0.1, "cm")                     # Espace vertical condensé
+  )
+```
+
+## Prédiction avec prise de risque mesurée et au genre
+
+```{r}
+#| label: tab-prediction-risk-bret-verif
+# 1. Préparation des données (Condition JEU)
+df_jeu_logit_bret <- df_jeu_complet %>%
+  group_by(participant, threshold_value, BRET_boxes_collected, gender) %>%
+  summarise(
+    # On définit le depleting : 1 si la ressource a touché le seuil à un moment donné
+    depleting = if_else(any(ressource <= threshold_value) & first(threshold_value) > 0, 1, 0),
+    .groups = 'drop'
+  ) %>%
+  # On enlève les seuils 0 car le depleting y est impossible (ça aplatit les pentes)
+  filter(as.numeric(as.character(threshold_value)) > 0) %>%
+  mutate(
+    threshold_value = as.factor(threshold_value),
+    gender = as.factor(gender)
+  )
+
+# --- VERIFICATION RAPIDE DANS LA CONSOLE ---
+cat("Corrélation entre BRET et Depleting :", cor(df_jeu_logit_bret$BRET_boxes_collected, df_jeu_logit_bret$depleting), "\n")
+# Si ce chiffre est positif, la courbe DOIT monter.
+
+# 2. Modèle logistique
+modele_bret_jeu <- glm(depleting ~ threshold_value + BRET_boxes_collected + gender, 
+                       data = df_jeu_logit_bret, 
+                       family = binomial)
+
+# 3. Grille de prédiction
+nouveaux_points <- expand.grid(
+  threshold_value = levels(df_jeu_logit_bret$threshold_value),
+  BRET_boxes_collected = seq(0, 100, length.out = 100),
+  gender = levels(df_jeu_logit_bret$gender)
+)
+
+nouveaux_points$prob_depleting <- predict(modele_bret_jeu, nouveaux_points, type = "response")
+
+nouveaux_points <- nouveaux_points %>%
+  mutate(
+    gender_plot = case_when(
+      gender == 1 ~ "Male",
+      gender == 0 ~ "Female",
+      TRUE ~ as.character(gender)
+    )
+  )
+
+# 4. Graphique
+ggplot(nouveaux_points, aes(x = BRET_boxes_collected, y = prob_depleting, color = gender_plot)) +
+  geom_line(linewidth = 1.2) +
+  facet_wrap(~paste("Threshold", threshold_value)) +
+  scale_color_manual(values = c("Male" = "#377EB8", "Female" = "#E41A1C")) +
+  scale_y_continuous(labels = scales::percent_format(), limits = c(0, 1)) +
+  labs(
+    title = "Impact of the measured risk (BRET) on the depletion",
+    x = "Number of Boxes collected  (BRET)",
+    y = "Depletion probability predicted",
+    color = "Gender"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.background = element_rect(fill = "white", color = NA),
+    panel.background = element_rect(fill = "white", color = NA),
+    text = element_text(color = "black"),
+    panel.grid.major = element_line(color = "#333333"),
+    axis.text = element_text(color = "black"),
+    strip.text = element_text(color = "black", face = "bold"),
+    legend.position = "bottom"
+  )
+```
+
+:::{.callout-note appearance="simple" style="font-size: 16px; line-height: 1.3;"}
+### 💡 Key Takeaway : Prise de risque (BRET)
+
+- **Estimation (BRET_boxes_collected) :** 0.003857 (*sd* = 0.010451)
+- **Statistiques :** *z* = 0.369, ***p-value*** **= 0.7121**
+
+**Non significatif.** La propension individuelle au risque (BRET) n'impacte pas significativement la probabilité de depleting.
+:::
+
+## Impact du niveau de ressource par rapport à l'Open Loop sur la probabilité de Depleting
+
+```{r}
+#| label: reg-open-loop-depleting
+#| output: asis
+#| warning: false
+#| message: false
+
+# 1. Préparation des données Jeu avec changement d'échelle pour la lisibilité
+df_mixte_open_loop <- df_jeu_complet %>%
+  filter(threshold_value > 0) %>% 
+  group_by(group_id_fixe) %>% 
+  summarise(
+    depleting = if_else(any(ressource <= threshold_value, na.rm = TRUE), 1, 0),
+    msd_res_raw = mean(msd_ressource_ol, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  filter(!is.na(msd_res_raw)) %>%
+  # Divisé par 10 000 pour que le coefficient ne soit pas une micro-décimale à 6 zéros
+  mutate(msd_res_open_loop = msd_res_raw / 10000)
+
+# 2. Modèle de Firth (Correction de la séparation parfaite pour éviter les warnings)
+modele_firth <- logistf(
+  depleting ~ msd_res_open_loop, 
+  data = df_mixte_open_loop
+)
+
+# 3. Extraction des coefficients pour Stargazer
+coef_firth <- coef(modele_firth)
+se_firth   <- sqrt(diag(vcov(modele_firth)))
+p_firth    <- modele_firth$prob
+
+# 4. Modèle GLM classique invisible (Sert uniquement de structure d'accueil pour Stargazer)
+modele_structure <- glm(depleting ~ msd_res_open_loop, data = df_mixte_open_loop, family = binomial)
+
+# 5. Rendu Stargazer (Avec l'argument output: asis du chunk, ça va s'afficher magnifiquement)
+stargazer(modele_structure, 
+          type = "text", 
+          title = "Log-Odds of Group Depleting based on Open Loop Model Deviation",
+          coef = list(coef_firth),
+          se = list(se_firth),
+          p = list(p_firth),
+          star.cutoffs = c(0.05, 0.01, 0.001),
+          report = "vcs*",
+          dep.var.labels = "Group's depleting",
+          covariate.labels = c("MSD Resource Theoretical OL (per 10k units)", "Constant"),
+          omit.table.layout = "n")
+```
+
+## Impact de l'extraction par rapport à l'Open Loop sur la probabilité de Depletion
+
+```{r}
+# Préparation des données Jeu
+df_mixte_open_loop2 <- df_jeu_complet %>%
+  # On filtre pour garder uniquement les situations avec seuil (450, 650)
+  # Et on cible le round correspondant à l'Open Loop (Vérifie si c'est bien le 3)
+  filter(threshold_value > 0) %>% 
+  group_by(group_id_fixe) %>% 
+  summarise(
+    # 1 si le groupe a touché le seuil à un moment du round, 0 sinon
+    depleting = if_else(any(ressource <= threshold_value, na.rm = TRUE), 1, 0),
+    # La variable d'intérêt : l'extraction théorique Open Loop
+    msd_ext_open_loop = mean(msd_extraction_ol, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  # Sécurité : on enlève les groupes où la donnée théorique est manquante
+  filter(!is.na(msd_ext_open_loop))
+
+
+# Modèle logistique simple sur le depleting
+modele_ol_depleting2 <- glm(
+  depleting ~ msd_ext_open_loop, 
+  data = df_mixte_open_loop2, 
+  family = binomial
+)
+
+# Extraction des coefficients pour stargazer (méthode manuelle sécurisée)
+coef_ol <- coef(modele_ol_depleting2)
+se_ol <- sqrt(diag(vcov(modele_ol_depleting2)))
+
+# Affichage des résultats
+stargazer(modele_ol_depleting2, 
+          type = "text", 
+          title = "Impact of the deviation between Open Loop and the real extraction on the depletion's probability",
+          coef = list(coef_ol),
+          se = list(se_ol),
+          family = TRUE,
+          star.cutoffs = c(0.05, 0.01, 0.001),
+          report = "vcs*",
+          dep.var.labels = "Group's Depleting (Open Loop)",
+          covariate.labels = "MSD Théorical extraction",
+          omit.table.layout = "n")
+
+```
+
+## Model Results: Game vs. Control {.scrollable}
+
+```{r}
+#| label: model-mixed-effects
+
+# On force explicitement modelsummary à utiliser kableExtra pour le format PDF
+options(modelsummary_factory_default = "kableExtra")
+
+# Modèle 1 : Le Jeu
+mod_jeu <- lmer(
+  extraction ~ factor(threshold_value) * instant * factor(statut_perso) + RISK_general +
+    (1 + instant | group_uid),
+  data = df_jeu_complet
+)
+
+# Modèle 2 : Le Contrôle
+mod_control <- lmer(
+  extraction ~ factor(threshold_value) * instant * factor(statut_perso) + RISK_general +
+    (1 + instant | participant),
+  data = df_control_complet
+)
+
+# Cartographie des variables
+cm <- c(
+  "(Intercept)"                                                     = "Intercept (Constant)",
+  "factor(threshold_value)450"                                      = "Threshold 450",
+  "factor(threshold_value)650"                                      = "Threshold 650",
+  "instant"                                                         = "Instant",
+  "RISK_general"                                                    = "Risk Aversion (Control)",
+  
+  # Survival Status
+  "factor(statut_perso)Non-depleting"                                  = "Status: Non-depleting",
+  "factor(statut_perso)Depleting"                                     = "Status: Depleting",
+  
+  # Two-Way Interactions
+  "factor(threshold_value)450:instant"                              = "Threshold 450 × Instant",
+  "factor(threshold_value)650:instant"                              = "Threshold 650 × Instant",
+  "factor(threshold_value)450:factor(statut_perso)Non-depleting"       = "Threshold 450 × Non-depleting",
+  "factor(threshold_value)650:factor(statut_perso)Non-depleting"       = "Threshold 650 × Non-depleting",
+  "instant:factor(statut_perso)Non-depleting"                          = "Instant × Non-depleting",
+  
+  # Three-Way Interactions
+  "factor(threshold_value)450:instant:factor(statut_perso)Non-depleting" = "Threshold 450 × Instant × Non-depleting",
+  "factor(threshold_value)650:instant:factor(statut_perso)Non-depleting" = "Threshold 650 × Instant × Non-depleting"
+)
+
+liste_modeles <- list(
+  "Extraction (Game)"    = mod_jeu,
+  "Extraction (Control)" = mod_control
+)
+
+###
+
+modelsummary(
+  liste_modeles,
+  coef_map = cm,
+  stars = TRUE,
+  statistic = "({std.error})",  
+  gof_omit = 'AIC|BIC|Log.Lik|ICC|RMSE',
+  notes = list("* p < 0.05, ** p < 0.01, *** p < 0.001 (Satterthwaite approximation)"),
+  output = "html" 
+)
+```
